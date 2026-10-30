@@ -106,8 +106,9 @@ The installed executable is `flydigi-bs2pro-linux`; the daemon is built and inst
 
 ### Cooling
 
-- Explicit AUTO/Smart Speed state from daemon readback.
+- Explicit AUTO/Smart Speed state from semantic daemon readback; mode changes are not accepted from `connected=true` alone.
 - Linux manual override separate from official Smart Speed and fixed gears.
+- Host-side AUTO uses the CPU Package hwmon sensor and is labeled `community-thrm-provisional`; this is not a claim of exact Windows curve parity.
 - Official fixed gears with three speed levels:
 
   | Gear | RPM levels |
@@ -145,6 +146,8 @@ The following behavior was observed with a real BS2 Pro:
 - Strong reaches 3300 RPM over Bluetooth.
 - Overclock reaches 4000 RPM over Bluetooth.
 - Full cooler power-cycle reconnects and restores AUTO, curve, and lighting state.
+- Automated acceptance matrix passed on Bluetooth: fixed Standard → AUTO Quiet → fixed Quiet → AUTO Performance → fixed Standard, with ACK/readback and eight one-second physical samples per stage.
+- The reusable hardware check is `python3 tests/hardware_acceptance.py --confirm-hardware`; it changes cooler state and must run with one daemon instance.
 
 Exact vendor curve values from the Windows application are not claimed as verified. Tachometer readings can briefly overshoot the requested target while settling.
 

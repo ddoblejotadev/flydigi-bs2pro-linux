@@ -173,15 +173,19 @@ Window {
             }
 
             // Body -----------------------------------------------------------
-            RowLayout {
+            GridLayout {
+                id: bodyLayout
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 18
+                columns: window.width >= 1080 ? 2 : 1
+                columnSpacing: 18
+                rowSpacing: 18
 
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.minimumWidth: 460
+                    Layout.minimumWidth: bodyLayout.columns === 2 ? 460 : 0
+                    Layout.minimumHeight: bodyLayout.columns === 1 ? 280 : 0
                     radius: Theme.radius
                     color: Theme.surface
                     border.width: 1
@@ -227,7 +231,9 @@ Window {
 
                 ScrollView {
                     id: sideScroll
-                    Layout.preferredWidth: 430
+                    Layout.column: bodyLayout.columns === 2 ? 1 : 0
+                    Layout.preferredWidth: bodyLayout.columns === 2 ? 430 : -1
+                    Layout.minimumHeight: bodyLayout.columns === 1 ? 320 : 0
                     Layout.fillHeight: true
                     clip: true
                     ScrollBar.vertical.policy: ScrollBar.AsNeeded
