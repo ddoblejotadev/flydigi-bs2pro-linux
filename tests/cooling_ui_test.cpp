@@ -9,6 +9,7 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickView>
+#include <QQmlComponent>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -452,6 +453,25 @@ private slots:
             }
         }
         QVERIFY(requests.isEmpty());
+    }
+
+    void rpmModeIndicatorUsesReadbackLabel()
+    {
+        QQmlComponent component(view->engine(),
+                                QUrl("qrc:/qt/qml/FlydigiSpace/qml/Gauge.qml"));
+        QVERIFY2(component.status() == QQmlComponent::Ready,
+                 qPrintable(component.errorString()));
+        std::unique_ptr<QObject> gauge(component.create());
+        QVERIFY(gauge);
+
+        const QStringList labels{"OFFLINE", "MANUAL", "AUTO", "GEAR", "UNKNOWN"};
+        for (const auto &label : labels) {
+            gauge->setProperty("modeLabel", label);
+            QCOMPARE(gauge->property("modeLabel").toString(), label);
+        }
+        auto *indicator = gauge->findChild<QQuickItem *>("rpmModeIndicator");
+        QVERIFY(indicator);
+        QCOMPARE(indicator->property("width").toReal() > 0, true);
     }
 
     void reportedModes_data()

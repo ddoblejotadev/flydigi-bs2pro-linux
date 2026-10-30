@@ -83,7 +83,7 @@ if(BUILD_TESTING)
         VERSION 1.0
         RESOURCE_PREFIX /qt/qml
         OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/cooling-ui/FlydigiSpace
-        QML_FILES qml/Theme.qml qml/Controls.qml
+        QML_FILES qml/Theme.qml qml/Controls.qml qml/Gauge.qml
     )
     target_include_directories(cooling_ui_test PRIVATE src)
     target_link_libraries(cooling_ui_test PRIVATE Qt6::Quick Qt6::Network Qt6::Test)

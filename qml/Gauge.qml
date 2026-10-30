@@ -13,6 +13,8 @@ Item {
     property real limit: 4000
     property bool manual: false
     property string leading: ""
+    property string modeLabel: "UNKNOWN"
+    property color modeColor: Theme.muted
 
     readonly property real clamped: Math.min(value, ceiling) / Math.max(ceiling, 1)
     readonly property int percent: Math.round(100 * clamped)
@@ -141,7 +143,30 @@ Item {
             font.letterSpacing: 4
         }
 
-        Item { width: 1; height: 14 }
+        Rectangle {
+            objectName: "rpmModeIndicator"
+            anchors.horizontalCenter: parent.horizontalCenter
+            implicitWidth: modeText.implicitWidth + 24
+            width: implicitWidth
+            height: 26
+            radius: 13
+            color: Qt.rgba(root.modeColor.r, root.modeColor.g, root.modeColor.b, 0.16)
+            border.width: 1
+            border.color: Qt.rgba(root.modeColor.r, root.modeColor.g, root.modeColor.b, 0.55)
+
+            Text {
+                id: modeText
+                anchors.centerIn: parent
+                text: root.modeLabel
+                color: root.modeColor
+                font.family: Theme.ui
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1.1
+            }
+        }
+
+        Item { width: 1; height: 10 }
 
         Row {
             anchors.horizontalCenter: parent.horizontalCenter

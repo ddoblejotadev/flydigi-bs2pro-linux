@@ -9,8 +9,8 @@ Window {
     visible: true
     width: 1180
     height: 840
-    minimumWidth: 820
-    minimumHeight: 560
+    minimumWidth: 560
+    minimumHeight: 420
     title: "Space Station — " + (backend.model.length > 0 ? backend.model : "Flydigi cooler")
     color: Theme.bg
 
@@ -75,10 +75,19 @@ Window {
             }
         }
 
-        ColumnLayout {
+        ScrollView {
+            id: pageScroll
             anchors.fill: parent
-            anchors.margins: 26
-            spacing: 18
+            clip: true
+            contentWidth: availableWidth
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
+            ColumnLayout {
+                id: pageLayout
+                x: 26
+                y: 26
+                width: Math.max(0, pageScroll.availableWidth - 52)
+                spacing: 18
 
             // Header ---------------------------------------------------------
             RowLayout {
@@ -155,13 +164,13 @@ Window {
                 }
 
                 Pill {
-                    visible: backend.transport.length > 0
+                    visible: window.width >= 760 && backend.transport.length > 0
                     label: backend.transport === "bluetooth" ? "BLUETOOTH" : "CABLE"
                     tone: Theme.muted
                 }
 
                 Pill {
-                    visible: backend.supply.length > 0
+                    visible: window.width >= 760 && backend.supply.length > 0
                     label: backend.supply === "full"
                            ? "SUPPLY FULL"
                            : backend.supply === "medium"
@@ -177,6 +186,7 @@ Window {
                 id: bodyLayout
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.preferredHeight: columns === 2 ? 500 : 760
                 columns: window.width >= 1080 ? 2 : 1
                 columnSpacing: 18
                 rowSpacing: 18
@@ -225,6 +235,16 @@ Window {
                             limit: backend.supplyMaxRpm
                             manual: backend.manual
                             leading: backend.leading
+                            modeLabel: !backend.connected ? "OFFLINE"
+                                : backend.manual ? "MANUAL"
+                                : backend.smartMode ? "AUTO"
+                                : backend.fixedGear ? "GEAR"
+                                : "UNKNOWN"
+                            modeColor: !backend.connected ? Theme.bad
+                                : backend.manual ? Theme.warn
+                                : backend.smartMode ? Theme.accent
+                                : backend.fixedGear ? Theme.good
+                                : Theme.muted
                         }
                     }
                 }
@@ -302,6 +322,7 @@ Window {
                     opacity: 0.6
                 }
             }
+        }
         }
     }
 }
