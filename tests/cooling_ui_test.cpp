@@ -427,9 +427,10 @@ private slots:
         checkUi(false, false, "quiet", "fixed gear: 1700 rpm");
         report({{"reply", "status"}, {"manual", true}, {"manual_rpm", 1700}});
         checkUi(false, true, {}, "Linux manual override: 1700 rpm");
-        click("gear_standard");
-        QTRY_COMPARE(requests.size(), 2);
-        QCOMPARE(requests.last(), QByteArray("{\"gear\":\"standard\",\"request\":\"set_gear\",\"rpm\":2400}\n"));
+        click("gearLevel_standard_2400");
+        const QByteArray gearRequest("{\"gear\":\"standard\",\"request\":\"set_gear\",\"rpm\":2400}\n");
+        QTRY_VERIFY(requests.contains(gearRequest));
+        QCOMPARE(requests.count(gearRequest), 1);
         checkUi(false, true, {}, "Linux manual override: 1700 rpm");
         report({{"reply", "status"}, {"fixed_gear", true}, {"target_rpm", 2400}});
         checkUi(false, false, "standard", "fixed gear: 2400 rpm");

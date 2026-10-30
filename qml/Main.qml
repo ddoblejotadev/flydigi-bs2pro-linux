@@ -77,6 +77,7 @@ Window {
 
         ScrollView {
             id: pageScroll
+            objectName: "pageScroll"
             anchors.fill: parent
             clip: true
             contentWidth: availableWidth
@@ -135,7 +136,7 @@ Window {
                         text: "SPACE STATION"
                         color: Theme.muted
                         font.family: Theme.ui
-                        font.pixelSize: 10
+                        font.pixelSize: 12
                         font.letterSpacing: 3
                     }
 
@@ -143,7 +144,7 @@ Window {
                         text: backend.model.length > 0 ? backend.model : "Flydigi cooler"
                         color: Theme.text
                         font.family: Theme.ui
-                        font.pixelSize: 23
+                        font.pixelSize: 26
                         font.weight: Font.DemiBold
                     }
                 }
@@ -213,7 +214,7 @@ Window {
                                 text: "COOLING"
                                 color: Theme.muted
                                 font.family: Theme.ui
-                                font.pixelSize: 11
+                                font.pixelSize: 13
                                 font.weight: Font.DemiBold
                                 font.letterSpacing: 2
                             }
@@ -268,6 +269,7 @@ Window {
                         }
 
                         Controls {
+                            objectName: "coolingControls"
                             Layout.fillWidth: true
                         }
                     }
@@ -283,7 +285,7 @@ Window {
                     text: "CURVES"
                     color: Theme.muted
                     font.family: Theme.ui
-                    font.pixelSize: 10
+                    font.pixelSize: 12
                     font.weight: Font.DemiBold
                     font.letterSpacing: 2
                 }
@@ -318,7 +320,7 @@ Window {
                     text: backend.socketPath
                     color: Theme.muted
                     font.family: Theme.mono
-                    font.pixelSize: 10
+                    font.pixelSize: 12
                     opacity: 0.6
                 }
             }

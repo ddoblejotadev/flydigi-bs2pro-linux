@@ -135,7 +135,7 @@ Rectangle {
                 text: "SPEED"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 11
+                font.pixelSize: 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 2
             }
@@ -170,7 +170,7 @@ Rectangle {
                             text: parent.modelData.label
                             color: parent.selected ? Theme.accent : Theme.muted
                             font.family: Theme.ui
-                            font.pixelSize: 10
+                            font.pixelSize: 12
                             font.weight: Font.DemiBold
                             font.letterSpacing: 1
                         }
@@ -249,7 +249,7 @@ Rectangle {
                     : "cooling mode not reported as active"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 11
+                font.pixelSize: 13
             }
             Item { Layout.fillWidth: true }
             Text {
@@ -257,7 +257,7 @@ Rectangle {
                 text: "supply caps at " + backend.supplyMaxRpm
                 color: Theme.warn
                 font.family: Theme.ui
-                font.pixelSize: 11
+                font.pixelSize: 13
             }
         }
 
@@ -272,7 +272,7 @@ Rectangle {
             }
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 10
+            font.pixelSize: 12
             elide: Text.ElideRight
         }
 
@@ -286,7 +286,7 @@ Rectangle {
             text: "SMART SPEED / AUTO"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 10
+            font.pixelSize: 12
             font.weight: Font.DemiBold
             font.letterSpacing: 1.2
         }
@@ -298,7 +298,7 @@ Rectangle {
                 + "Performance raises RPM sooner; Custom lets you edit the curve."
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 10
+            font.pixelSize: 12
         }
 
         // Official Smart presets; highlight readback, never the requested index.
@@ -314,7 +314,7 @@ Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: 28
                     text: modelData
-                    font.pixelSize: 11
+                    font.pixelSize: 13
                     highlighted: backend.curvePreset === modelData.toLowerCase()
                     enabled: backend.connected
                     onClicked: backend.setCurvePreset(index)
@@ -336,7 +336,7 @@ Rectangle {
                 "AUTO is active. Manual gears hold a fixed stored RPM until released."
             color: backend.manual ? Theme.warn : Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 10
+            font.pixelSize: 12
         }
 
         // Gears -------------------------------------------------------------
@@ -344,7 +344,7 @@ Rectangle {
             text: "MANUAL SPEED"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 10
+            font.pixelSize: 12
             font.weight: Font.DemiBold
             font.letterSpacing: 1.2
         }
@@ -353,14 +353,14 @@ Rectangle {
             text: "Choose one of four gears and one of its three stored levels"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 10
+            font.pixelSize: 12
         }
 
         Text {
             text: "STORED GEARS"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 11
+            font.pixelSize: 13
             font.weight: Font.DemiBold
             font.letterSpacing: 2
         }
@@ -411,7 +411,7 @@ Rectangle {
                                 text: gearCard.modelData.name
                                 color: Theme.text
                                 font.family: Theme.ui
-                                font.pixelSize: 12
+                                font.pixelSize: 14
                                 font.weight: Font.DemiBold
                                 font.capitalization: Font.AllUppercase
                                 font.letterSpacing: 0.6
@@ -421,7 +421,7 @@ Rectangle {
                                 text: gearCard.modelData.allowed ? "3 levels" : "needs more power"
                                 color: gearCard.modelData.allowed ? Theme.muted : Theme.warn
                                 font.family: Theme.ui
-                                font.pixelSize: 10
+                                font.pixelSize: 12
                             }
                         }
 
@@ -436,7 +436,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     implicitHeight: 30
                                     text: modelData + " rpm"
-                                    font.pixelSize: 10
+                                    font.pixelSize: 12
                                     enabled: gearCard.modelData.allowed
                                         && modelData <= backend.supplyMaxRpm
                                     highlighted: gearCard.active && backend.targetRpm === modelData
@@ -464,7 +464,7 @@ Rectangle {
                 text: "STANDBY"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 11
+                font.pixelSize: 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 2
             }
@@ -495,7 +495,7 @@ Rectangle {
                         text: parent.modelData.label
                         color: parent.selected ? Theme.accent : Theme.muted
                         font.family: Theme.ui
-                        font.pixelSize: 10
+                        font.pixelSize: 12
                     }
 
                     MouseArea {
@@ -521,7 +521,7 @@ Rectangle {
                 text: "LIGHTING"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 11
+                font.pixelSize: 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 2
             }
@@ -553,7 +553,7 @@ Rectangle {
                         text: parent.modelData.label
                         color: parent.selected ? Theme.accent : Theme.muted
                         font.family: Theme.ui
-                        font.pixelSize: 10
+                        font.pixelSize: 12
                         font.weight: Font.DemiBold
                         font.letterSpacing: 0.8
                     }
@@ -575,7 +575,7 @@ Rectangle {
             text: "Presets, brightness, and custom colors are unavailable while firmware couples lighting to realtime cooling."
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 10
+            font.pixelSize: 12
             wrapMode: Text.WordWrap
         }
 
@@ -664,7 +664,7 @@ Rectangle {
                         text: parent.modelData.label
                         color: parent.selected ? Theme.accent : Theme.muted
                         font.family: Theme.ui
-                        font.pixelSize: 8
+                        font.pixelSize: 10
                         font.weight: Font.DemiBold
                         font.letterSpacing: 0.4
                         horizontalAlignment: Text.AlignHCenter
@@ -690,7 +690,7 @@ Rectangle {
                 text: "BRIGHTNESS"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 10
+                font.pixelSize: 12
                 font.weight: Font.DemiBold
                 font.letterSpacing: 1
             }
@@ -747,7 +747,7 @@ Rectangle {
                 text: backend.lightBrightness + "%"
                 color: Theme.muted
                 font.family: Theme.mono
-                font.pixelSize: 10
+                font.pixelSize: 12
                 horizontalAlignment: Text.AlignRight
             }
         }
@@ -763,7 +763,7 @@ Rectangle {
                 text: "EFFECT SPEED"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 10
+                font.pixelSize: 12
                 font.weight: Font.DemiBold
                 font.letterSpacing: 1
             }
@@ -791,7 +791,7 @@ Rectangle {
                 text: backend.lightSpeed
                 color: Theme.muted
                 font.family: Theme.mono
-                font.pixelSize: 10
+                font.pixelSize: 12
                 horizontalAlignment: Text.AlignRight
             }
         }
@@ -803,7 +803,7 @@ Rectangle {
                 text: "GEAR LIGHTS"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 10
+                font.pixelSize: 12
                 font.weight: Font.DemiBold
                 font.letterSpacing: 1
             }

@@ -23,3 +23,6 @@ Make the main window usable on narrow and tall monitors without shrinking typogr
 - L4 — Constraint: preserve current font sizes; mode labels must derive from backend readback and must not be optimistic after a command is sent.
 - L5 — User decision verbatim: "espera quiero que hagas todo automatizado desde local primero para ver si funciona y tal y despues si quedo bien sacamos version, eso es buenas practicas no?"
 - L6 — Delivery decision: validate locally first; no release or publication until automated UI tests, full suite, and hardware audit pass.
+- L7 — User correction verbatim: "pero abre la app aca localmente para que igual vayas automatizando las pruebas y test capo"
+- L8 — User finding verbatim: "no notas el error? esta diminuto todo capo, tanto asi que ni siquiera se alcanza a leer y no se ve las opciones de abajo ..."
+- L9 — Decision: increase the visual typography floor and gauge emphasis locally before any release; keep the full page scrollable and continue automated checks.

@@ -130,7 +130,7 @@ Item {
             text: Math.round(root.value)
             color: Theme.text
             font.family: Theme.mono
-            font.pixelSize: 72
+            font.pixelSize: 108
             font.weight: Font.Bold
         }
 
@@ -139,7 +139,7 @@ Item {
             text: "RPM"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 11
+            font.pixelSize: 13
             font.letterSpacing: 4
         }
 
@@ -160,7 +160,7 @@ Item {
                 text: root.modeLabel
                 color: root.modeColor
                 font.family: Theme.ui
-                font.pixelSize: 11
+                font.pixelSize: 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 1.1
             }
@@ -176,14 +176,14 @@ Item {
                 text: "target"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 12
+                font.pixelSize: 14
             }
 
             Text {
                 text: Math.round(root.target)
                 color: Theme.text
                 font.family: Theme.mono
-                font.pixelSize: 12
+                font.pixelSize: 14
                 font.weight: Font.DemiBold
             }
         }
@@ -194,7 +194,7 @@ Item {
             text: root.leading.length > 0 ? "curve " + root.leading : ""
             color: Theme.accent
             font.family: Theme.ui
-            font.pixelSize: 11
+            font.pixelSize: 13
             topPadding: 2
         }
 
@@ -204,7 +204,7 @@ Item {
             text: "held by hand"
             color: Theme.warn
             font.family: Theme.ui
-            font.pixelSize: 11
+            font.pixelSize: 13
             topPadding: 2
         }
     }

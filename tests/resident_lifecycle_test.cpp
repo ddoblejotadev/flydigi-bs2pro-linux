@@ -139,6 +139,18 @@ private slots:
         QCOMPARE(quit.count(), 0);
         QVERIFY(!window->isVisible() || window->visibility() == QWindow::Minimized);
     }
+
+    void dashboardKeepsLowerControlsReachableThroughPageScroll()
+    {
+        auto *pageScroll = window->findChild<QQuickItem *>("pageScroll");
+        auto *controls = window->findChild<QQuickItem *>("coolingControls");
+        QVERIFY(pageScroll);
+        QVERIFY(controls);
+        QVERIFY(controls->height() > 0);
+        window->resize(560, 420);
+        QTRY_VERIFY(window->width() <= 560 && window->height() <= 420);
+        QTRY_VERIFY(pageScroll->property("contentHeight").toReal() > pageScroll->height());
+    }
 };
 
 QTEST_MAIN(ResidentLifecycleTest)
