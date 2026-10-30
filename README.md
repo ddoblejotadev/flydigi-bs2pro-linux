@@ -49,7 +49,22 @@ The `.deb` installs the GUI, the built-in daemon, desktop entry, icon, and QML r
 
 ### Arch Linux and Omarchy
 
-The project does not publish an Arch package yet. Use the AppImage for the easiest local installation:
+A native Arch package definition is available at `packaging/arch/PKGBUILD`. It is validated locally with `makepkg`, but it is **not published to the AUR yet**. The package tracks the stable `v0.1.25` release tarball; unpublished branch commits are never pulled implicitly.
+
+To build and install the package locally from a repository checkout:
+
+```sh
+cd packaging/arch
+makepkg -si
+```
+
+The package installs the GUI, built-in daemon, user systemd service, wrapper, desktop entry, icon, QML resources, and session-scoped udev rule. Launching the desktop entry starts the user daemon through the wrapper. Optional persistent activation is explicit:
+
+```sh
+systemctl --user enable --now flydigi-bs2pro-linux-daemon.service
+```
+
+AppImage and `.deb` remain separate channels. Use the AppImage for the easiest local installation:
 
 ```sh
 mkdir -p ~/.local/opt/flydigi-bs2pro-linux
