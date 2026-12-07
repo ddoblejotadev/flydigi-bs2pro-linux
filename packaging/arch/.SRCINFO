@@ -1,6 +1,6 @@
 pkgbase = flydigi-bs2pro-linux
 	pkgdesc = Qt/QML control panel and built-in daemon for the Flydigi BS2 Pro cooler
-	pkgver = 0.1.25
+	pkgver = 0.1.26
 	pkgrel = 1
 	url = https://github.com/ddoblejotadev/flydigi-bs2pro-linux
 	arch = x86_64
@@ -12,10 +12,10 @@ pkgbase = flydigi-bs2pro-linux
 	depends = qt6-declarative
 	depends = systemd
 	provides = flydigi-bs2pro-linux
-	source = flydigi-bs2pro-linux-0.1.25.tar.gz::https://github.com/ddoblejotadev/flydigi-bs2pro-linux/archive/refs/tags/v0.1.25.tar.gz
+	source = flydigi-bs2pro-linux-0.1.26.tar.gz::https://github.com/ddoblejotadev/flydigi-bs2pro-linux/archive/refs/tags/v0.1.26.tar.gz
 	source = flydigi-bs2pro-linux-daemon.service
 	source = flydigi-bs2pro-linux-wrapper
-	sha256sums = 034e2a2cb0b12eb78fa28488e3cff4047828a440df5350312c0e160a52996aad
+	sha256sums = c1d06a4c9b9931136d60cd70db5eeea5a93e6948c25c76ac87f3bac98f7cbfdf
 	sha256sums = eefdaac6e1352f635bf3965da55fc76adf275445b3a389ea3066e1c5563df061
 	sha256sums = a6a5b860fcaf839e52705a3ff296ea694b8c377631acb08e384b5b4aad7c1b61
 
