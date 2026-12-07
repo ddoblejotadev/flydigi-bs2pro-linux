@@ -372,13 +372,13 @@ mod tests {
 
     fn frame(transport: Transport, command: u8, payload: &[u8]) -> Vec<u8> {
         let mut bytes = match transport {
-            Transport::Bluetooth => vec![2],
-            Transport::Usb => vec![],
+            Transport::Bluetooth => vec![1],
+            Transport::Usb => vec![3],
         };
         let length = (payload.len() + 2) as u8;
         bytes.extend_from_slice(&[0x5a, 0xa5, command, length]);
         bytes.extend_from_slice(payload);
-        let checksum_start = if transport == Transport::Bluetooth { 3 } else { 2 };
+        let checksum_start = 3;
         bytes.push(bytes[checksum_start..].iter().fold(0u8, |s, b| s.wrapping_add(*b)));
         bytes.resize(if transport == Transport::Usb { 32 } else { 25 }, 0);
         bytes
