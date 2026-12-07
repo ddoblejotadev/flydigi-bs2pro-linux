@@ -13,10 +13,10 @@ Repository feature: close the pending local work, make the project installable o
 - F1 — S1-S3 — Close pending UI/custom-curve work and harden the layout regression test — route: parent — commit: 3a37abb
 - F2 — S1-S3 — Default the GUI and daemon to the packaged socket path and fix stale help text — route: parent — commit: 3a37abb
 - F3 — S2 — Add the MIT license, bump to `0.1.26`, and update the changelog — route: parent — commit: 9504b3d
-- F4 — S2 — Push the branch, open a pull request, wait for green CI, and merge to `main` — route: parent — commit: pending
-- F5 — S2 — Publish `v0.1.26` release artifacts and verify checksums — route: parent — commit: pending
-- F6 — S1 — Install the release on this PC and verify launch — route: parent — commit: pending
-- F7 — S2 — Point the Arch package and README at `v0.1.26` after the tag exists — route: parent — commit: pending
+- F4 — S2 — Push the branch, open a pull request, wait for green CI, and merge to `main` — route: parent — commit: 833b83b (PR [#23](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/pull/23); CI run 47729448419 green after the Qt 6.7 fixes)
+- F5 — S2 — Publish `v0.1.26` release artifacts and verify checksums — route: parent — commit: v0.1.26 tag (AppImage, `.deb`, installer; all three checksums verified)
+- F6 — S1 — Install the release on this PC and verify launch — route: parent — status: partial (installed 0.1.26; GUI launches and talks to the daemon; the cooler does not answer HID status right now, identically on v0.1.25, so hardware readback is pending a powered-on device)
+- F7 — S2 — Point the Arch package and README at `v0.1.26` after the tag exists — route: parent — commit: 0719969
 
 ## Log
 
@@ -27,6 +27,11 @@ Repository feature: close the pending local work, make the project installable o
 - L5 — Evidence: the GUI still resolves a legacy `flydigictl` socket before its packaged path, and the daemon defaults to `/run/flydigictl/flydigictl.sock`, which breaks the documented manual start as a normal user.
 - L6 — Evidence: `LICENSE` is missing even though README and packaging declare MIT.
 - L7 — Implementation: commits `3a37abb` (UI, custom curves, socket defaults, tests) and `9504b3d` (license, version, changelog). Clean Release build and 4/4 CTest passed again on 2026-12-06.
+- L8 — CI evidence: the first PR run failed on Qt 6.7.3 because `Popup.popupType` only exists from Qt 6.8, and a failed `init()` left the test server listening. Fixed in `31e220a`; a second run then exposed an over-strict `content >= viewport` assertion, fixed in `97c54b9`. Final run 47729448419 passed.
+- L9 — Delivery evidence: PR #23 squash-merged as `833b83b`; issue #22 closed. `v0.1.26` release published with AppImage, `.deb`, installer, and SHA256SUMS; `sha256sum -c` passed for all three artifacts.
+- L10 — Install evidence: `flydigi-installer --install --yes` installed 0.1.26 over 0.1.25 after checksum verification; `current` points at the 0.1.26 AppImage; the desktop entry execs `current`; the GUI starts under XWayland and exchanges status/sensors/gears/config requests with its daemon.
+- L11 — Hardware evidence: the daemon reports `connected:false` and `device did not return status after wake`; the v0.1.25 daemon on the same device behaves identically, so this is device power/sleep state, not a release regression. Hardware readback remains pending a powered-on cooler.
+- L12 — Presentation evidence: repository description and topics set; Arch package and README track `v0.1.26` in `0719969`.
 
 ## Risk
 
