@@ -22,7 +22,6 @@ Rectangle {
         id: curveEditor
         objectName: "customCurveEditor"
         parent: Overlay.overlay
-        popupType: Popup.Item
         x: Math.round((parent.width - width) / 2)
         y: Math.round((parent.height - height) / 2)
         width: Math.min(380, parent ? parent.width - 24 : 380)

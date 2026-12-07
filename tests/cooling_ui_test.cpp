@@ -113,6 +113,10 @@ private slots:
     void init()
     {
         QVERIFY(directory.isValid());
+        // A failed init() skips cleanup(), so a previous server may still be
+        // listening when the next data row starts.
+        if (server.isListening())
+            server.close();
         QVERIFY(server.listen(directory.filePath("daemon.sock")));
         connect(&server, &QLocalServer::newConnection, this, [this] {
             while (auto *socket = server.nextPendingConnection()) {
