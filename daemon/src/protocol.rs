@@ -41,7 +41,8 @@ impl<'a> Frame<'a> {
 }
 
 /// Parse one complete input report (Bluetooth: 25 bytes, USB: 32 bytes).
-/// Magic is at offset 1 on both transports; byte 0 is not a portable report ID.
+/// Both transports carry a leading report byte outside the frame, so magic is
+/// at offset 1; that byte is transport-specific and not part of the checksum.
 /// Padding is ignored and never included in the checksum or payload. The
 /// 15-byte HID *output* payload limit is not imposed on incoming reports.
 pub fn parse_frame(report: &[u8], transport: Transport) -> Result<Frame<'_>, ParseError> {
@@ -52,7 +53,7 @@ pub fn parse_frame(report: &[u8], transport: Transport) -> Result<Frame<'_>, Par
     if report.len() != expected_len {
         return Err(ParseError::ReportLength { expected: expected_len, actual: report.len() });
     }
-    let start = if transport == Transport::Bluetooth { 1 } else { 0 };
+    let start = 1;
     if report[start..start + 2] != [0x5a, 0xa5] {
         return Err(ParseError::BadMagic);
     }
@@ -213,16 +214,37 @@ mod tests {
 
     fn report(command: u8, payload: &[u8], transport: Transport) -> Vec<u8> {
         let mut bytes = match transport {
-            Transport::Bluetooth => vec![2],
-            Transport::Usb => vec![],
+            Transport::Bluetooth => vec![1],
+            Transport::Usb => vec![3],
         };
         let length = (payload.len() + 2) as u8;
         bytes.extend_from_slice(&[0x5a, 0xa5, command, length]);
         bytes.extend_from_slice(payload);
-        let checksum_start = if transport == Transport::Bluetooth { 3 } else { 2 };
+        let checksum_start = 3;
         bytes.push(bytes[checksum_start..].iter().fold(0u8, |s, b| s.wrapping_add(*b)));
         bytes.resize(if transport == Transport::Bluetooth { 25 } else { 32 }, 0);
         bytes
+    }
+
+    // Live BS2 Pro USB capture: 32 bytes, leading 0x03, magic at offset 1,
+    // 11-byte declared frame with a 9-byte status payload.
+    const USB_CAPTURE: [u8; 32] = [
+        0x03, 0x5a, 0xa5, 0xef, 0x0b, 0x3a, 0x02, 0x01,
+        0x60, 0x09, 0x60, 0x09, 0xf8, 0x1c, 0x1d, 0x00,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+
+    #[test]
+    fn usb_capture_with_leading_report_byte_decodes() {
+        let status = parse_status(&USB_CAPTURE, "BS2 Pro", Transport::Usb).unwrap();
+        assert_eq!(status.current_rpm, 2400);
+        assert_eq!(status.target_rpm, 2400);
+        assert_eq!(status.mode, Mode::Gear);
+        assert_eq!(status.gear, Gear::Standard);
+        assert_eq!(status.standby, Standby::Off);
+        assert_eq!(status.supply, Supply::Low);
+        assert!(!status.asleep);
+        assert_eq!(parse_frame(&USB_CAPTURE, Transport::Usb).unwrap().command(), 0xef);
     }
 
     #[test]
@@ -263,10 +285,8 @@ mod tests {
         for transport in [Transport::Usb, Transport::Bluetooth] {
             let payload = &CAPTURE[5..16];
             let mut bytes = report(0xef, payload, transport);
-            // Bluetooth report ID is outside the frame; USB starts at magic.
-            if transport == Transport::Bluetooth {
-                bytes[0] ^= 1;
-            }
+            // The leading report byte is outside the frame on both transports.
+            bytes[0] ^= 1;
             assert_eq!(parse_frame(&bytes, transport).unwrap().command(), 0xef);
             // Padding zeros after checksum are ignored.
             let capacity = if transport == Transport::Usb { 26 } else { 19 };
@@ -284,11 +304,11 @@ mod tests {
     fn rejects_bad_magic_and_checksum_without_changing_input() {
         for transport in [Transport::Usb, Transport::Bluetooth] {
             let mut bytes = report(0xef, &CAPTURE[5..16], transport);
-            let magic = if transport == Transport::Bluetooth { 1 } else { 0 };
+            let magic = 1;
             bytes[magic] ^= 1;
             assert_eq!(parse_frame(&bytes, transport), Err(ParseError::BadMagic));
             bytes[magic] ^= 1;
-            let checksum = if transport == Transport::Bluetooth { 16 } else { 15 };
+            let checksum = 16;
             bytes[checksum] ^= 1;
             assert!(matches!(parse_frame(&bytes, transport), Err(ParseError::Checksum { .. })));
             assert!(matches!(parse_status(&bytes, "BS3 Pro", transport), Err(ParseError::Checksum { .. })));
@@ -301,7 +321,7 @@ mod tests {
             let mut bytes = report(0xef, &CAPTURE[5..16], transport);
             for len in [0, 1, (bytes.len() - 3) as u8, 255] {
                 let mut bytes = bytes.clone();
-                let length_at = if transport == Transport::Bluetooth { 4 } else { 3 };
+                let length_at = 4;
                 bytes[length_at] = len;
                 assert!(parse_frame(&bytes, transport).is_err());
                 assert!(parse_status(&bytes, "BS3 Pro", transport).is_err());

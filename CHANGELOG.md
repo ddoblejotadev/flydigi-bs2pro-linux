@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.27] - 2026-12-06
+
+### Fixed
+
+- Decode USB status reports correctly: the leading HID report ID (`0x03`) sits outside the frame on both transports, so the parser now starts at the magic bytes on USB too. The daemon no longer reports `connected: false` for a cable-connected BS2 Pro.
+- Added a live BS2 Pro USB capture as a regression test, plus USB coverage in the synthetic frame tests.
+
 ## [0.1.26] - 2026-12-06
 
 ### Added
