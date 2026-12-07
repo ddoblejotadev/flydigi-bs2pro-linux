@@ -49,7 +49,7 @@ The `.deb` installs the GUI, the built-in daemon, desktop entry, icon, and QML r
 
 ### Arch Linux and Omarchy
 
-A native Arch package definition is available at `packaging/arch/PKGBUILD`. It is validated locally with `makepkg`, but it is **not published to the AUR yet**. The package tracks the stable `v0.1.26` release tarball; unpublished branch commits are never pulled implicitly.
+A native Arch package definition is available at `packaging/arch/PKGBUILD`. It is validated locally with `makepkg`, but it is **not published to the AUR yet**. The package tracks the stable `v0.1.27` release tarball; unpublished branch commits are never pulled implicitly.
 
 To build and install the package locally from a repository checkout:
 
@@ -181,10 +181,10 @@ The repository includes reproducible packaging entry points:
 
 ```sh
 # Requires linuxdeploy, linuxdeploy-plugin-qt, and appimagetool
-packaging/build-appimage.sh 0.1.26
+packaging/build-appimage.sh 0.1.27
 
 # Requires dpkg-deb; normally run on Debian/Ubuntu or CI
-packaging/build-deb.sh 0.1.26
+packaging/build-deb.sh 0.1.27
 ```
 
 Both scripts package the GUI and the built-in daemon. No external daemon dependency.
