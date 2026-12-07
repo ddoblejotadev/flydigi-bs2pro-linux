@@ -122,7 +122,7 @@ The installed executable is `flydigi-bs2pro-linux`; the daemon is built and inst
 ### Cooling
 
 - Explicit AUTO/Smart Speed state from semantic daemon readback; mode changes are not accepted from `connected=true` alone.
-- Linux manual override separate from official Smart Speed and fixed gears.
+- Manual mode and stored gears remain separate from the official Smart Speed presets; the GUI selects a validated gear level instead of a free-form RPM slider.
 - Host-side AUTO uses the CPU Package hwmon sensor and is labeled `community-thrm-provisional`; this is not a claim of exact Windows curve parity.
 - Official fixed gears with three speed levels:
 
@@ -136,6 +136,9 @@ The installed executable is `flydigi-bs2pro-linux`; the daemon is built and inst
 - Supply limits disable unavailable levels instead of sending invalid requests.
 - Quiet, Performance, and Custom Smart Speed presets.
 - Eight-point custom curve editor with 30–100 °C temperature bounds and supply-aware RPM validation.
+- In AUTO, Custom opens the editor when no local curve exists; otherwise it submits the saved points. Edit reloads the locally saved curve.
+- **Save locally** stores `custom-curve.json` in Qt's application configuration directory without changing cooling. **Submit custom** sends the current draft to the daemon without saving it; submission is not confirmation.
+- Local curves survive application restarts. A curve exceeding the current supply limit must be edited before it can be applied. Closing the editor discards unsaved edits.
 - State changes are shown as active only after daemon confirmation.
 
 ### Lighting
@@ -178,10 +181,10 @@ The repository includes reproducible packaging entry points:
 
 ```sh
 # Requires linuxdeploy, linuxdeploy-plugin-qt, and appimagetool
-packaging/build-appimage.sh 0.1.0
+packaging/build-appimage.sh 0.1.26
 
 # Requires dpkg-deb; normally run on Debian/Ubuntu or CI
-packaging/build-deb.sh 0.1.0
+packaging/build-deb.sh 0.1.26
 ```
 
 Both scripts package the GUI and the built-in daemon. No external daemon dependency.

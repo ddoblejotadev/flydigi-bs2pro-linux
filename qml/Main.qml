@@ -9,8 +9,8 @@ Window {
     visible: true
     width: 1180
     height: 840
-    minimumWidth: 560
-    minimumHeight: 420
+    minimumWidth: 420
+    minimumHeight: 360
     title: "Space Station — " + (backend.model.length > 0 ? backend.model : "Flydigi cooler")
     color: Theme.bg
 
@@ -40,18 +40,6 @@ Window {
         onActivated: backend.setLightMode("off")
     }
 
-    Repeater {
-        model: [1, 2, 3, 4, 5]
-
-        delegate: Item {
-            required property int modelData
-            Shortcut {
-                sequence: modelData.toString()
-                onActivated: backend.setLightEffect(modelData)
-            }
-        }
-    }
-
     Rectangle {
         anchors.fill: parent
 
@@ -75,20 +63,25 @@ Window {
             }
         }
 
-        ScrollView {
-            id: pageScroll
+        Flickable {
+            id: pageFlickable
             objectName: "pageScroll"
             anchors.fill: parent
             clip: true
-            contentWidth: availableWidth
-            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+            contentWidth: width
+            contentHeight: pageLayout.implicitHeight + 48
+            boundsBehavior: Flickable.StopAtBounds
+
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+            }
 
             ColumnLayout {
                 id: pageLayout
-                x: 26
-                y: 26
-                width: Math.max(0, pageScroll.availableWidth - 52)
-                spacing: 18
+                x: 20
+                y: 20
+                width: Math.max(0, pageFlickable.width - 40)
+                spacing: 16
 
             // Header ---------------------------------------------------------
             RowLayout {
@@ -186,17 +179,15 @@ Window {
             GridLayout {
                 id: bodyLayout
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.preferredHeight: columns === 2 ? 500 : 760
-                columns: window.width >= 1080 ? 2 : 1
+                columns: window.width >= 980 ? 2 : 1
                 columnSpacing: 18
                 rowSpacing: 18
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.minimumWidth: bodyLayout.columns === 2 ? 460 : 0
-                    Layout.minimumHeight: bodyLayout.columns === 1 ? 280 : 0
+                    Layout.fillHeight: bodyLayout.columns === 2
+                    Layout.preferredHeight: bodyLayout.columns === 2 ? -1 : Math.max(280, Math.min(420, window.width * 0.6))
+                    Layout.minimumHeight: 260
                     radius: Theme.radius
                     color: Theme.surface
                     border.width: 1
@@ -204,7 +195,7 @@ Window {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 20
+                        anchors.margins: 16
                         spacing: 6
 
                         RowLayout {
@@ -250,28 +241,20 @@ Window {
                     }
                 }
 
-                ScrollView {
-                    id: sideScroll
-                    Layout.column: bodyLayout.columns === 2 ? 1 : 0
+                ColumnLayout {
+                    id: sideColumn
+                    Layout.fillWidth: true
                     Layout.preferredWidth: bodyLayout.columns === 2 ? 430 : -1
-                    Layout.minimumHeight: bodyLayout.columns === 1 ? 320 : 0
-                    Layout.fillHeight: true
-                    clip: true
-                    ScrollBar.vertical.policy: ScrollBar.AsNeeded
-                    contentWidth: availableWidth
+                    Layout.maximumWidth: bodyLayout.columns === 2 ? 430 : -1
+                    spacing: 18
 
-                    ColumnLayout {
-                        width: sideScroll.availableWidth
-                        spacing: 18
+                    TempList {
+                        Layout.fillWidth: true
+                    }
 
-                        TempList {
-                            Layout.fillWidth: true
-                        }
-
-                        Controls {
-                            objectName: "coolingControls"
-                            Layout.fillWidth: true
-                        }
+                    Controls {
+                        objectName: "coolingControls"
+                        Layout.fillWidth: true
                     }
                 }
             }

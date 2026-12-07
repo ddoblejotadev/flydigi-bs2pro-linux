@@ -3,6 +3,8 @@
 #include <QColor>
 #include <QDebug>
 #include <QFile>
+#include <QDir>
+#include <QSaveFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
@@ -15,28 +17,12 @@
 
 namespace {
 
-/// Resolve the packaged user-service socket first, then retain the legacy
-/// system-wide and per-user flydigictl paths for development compatibility.
+/// Resolve the daemon socket inside the session runtime directory.
 QString resolveSocket()
 {
-    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
-    if (!runtime.isEmpty()) {
-        const QString packaged = runtime + QStringLiteral("/flydigi-bs2pro-linux.sock");
-        if (QFile::exists(packaged))
-            return packaged;
-    }
-
-    const QString system = QStringLiteral("/run/flydigictl/flydigictl.sock");
-    if (QFile::exists(system))
-        return system;
-
-    if (!runtime.isEmpty()) {
-        const QString legacy = runtime + QStringLiteral("/flydigictl.sock");
-        if (QFile::exists(legacy))
-            return legacy;
-    }
-
-    return system;
+    const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    return (runtime.isEmpty() ? QDir::tempPath() : runtime)
+        + QStringLiteral("/flydigi-bs2pro-linux.sock");
 }
 
 /// The rows worth showing on a dashboard: the package, the disk, the card.
@@ -616,6 +602,58 @@ void Backend::applyConfig(const QJsonObject &reply)
     emit changed();
 }
 
+namespace {
+QString customCurvePath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+        + QStringLiteral("/custom-curve.json");
+}
+
+bool validSavedCurve(const QVariantList &points)
+{
+    if (points.size() != 8)
+        return false;
+    double previous = 29;
+    for (const auto &entry : points) {
+        const auto point = entry.toMap();
+        const auto temperature = QJsonValue::fromVariant(point.value("temp_c"));
+        const auto speed = QJsonValue::fromVariant(point.value("rpm"));
+        if (!temperature.isDouble() || !speed.isDouble())
+            return false;
+        const double t = temperature.toDouble(), r = speed.toDouble();
+        if (!std::isfinite(t) || !std::isfinite(r) || t != std::floor(t)
+            || r != std::floor(r) || t <= previous || t > 100 || r < 500 || r > 4000)
+            return false;
+        previous = t;
+    }
+    return true;
+}
+}
+
+QVariantList Backend::savedCustomCurve() const
+{
+    QFile file(customCurvePath());
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const auto points = QJsonDocument::fromJson(file.readAll()).array().toVariantList();
+    return validSavedCurve(points) ? points : QVariantList{};
+}
+
+bool Backend::saveCustomCurve(const QVariantList &points)
+{
+    if (!validSavedCurve(points))
+        return false;
+    const QString path = customCurvePath();
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return false;
+    QSaveFile file(path);
+    const auto bytes = QJsonDocument(QJsonArray::fromVariantList(points)).toJson();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        return false;
+    emit changed();
+    return true;
+}
+
 bool Backend::setCustomCurve(const QVariantList &points)
 {
     if (points.size() != 8 || m_command.state() != QLocalSocket::ConnectedState)
@@ -665,16 +703,18 @@ void Backend::setCurvePreset(int preset)
     preset = qBound(0, preset, 2);
     static const QString names[]{QStringLiteral("quiet"), QStringLiteral("performance"),
                                  QStringLiteral("custom")};
-    const bool changedPreset = preset != m_currentCurve;
+    const QString targetName = names[preset];
+    const bool changedPreset = (targetName != m_curvePreset);
     const bool resumeAuto = !m_smartMode;
     if (!changedPreset && !resumeAuto)
         return;
     m_currentCurve = preset;
+    m_curvePreset = targetName;
     if (changedPreset) {
         send(QJsonObject{{QStringLiteral("request"), QStringLiteral("set_curve_preset")},
-                         {QStringLiteral("preset"), names[preset]}});
+                         {QStringLiteral("preset"), targetName}});
     }
-    // Selecting the current curve is still an explicit request to resume Auto.
+    // Selecting a curve is an explicit request to resume Auto.
     if (resumeAuto)
         setAutomatic();
     emit changed();

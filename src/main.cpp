@@ -22,7 +22,7 @@ int main(int argc, char *argv[])
     parser.addHelpOption();
     QCommandLineOption socketOption(
         {QStringLiteral("s"), QStringLiteral("socket")},
-        QStringLiteral("Daemon socket (default: /run/flydigictl/flydigictl.sock, then $XDG_RUNTIME_DIR/flydigictl.sock)"),
+        QStringLiteral("Daemon socket (default: $XDG_RUNTIME_DIR/flydigi-bs2pro-linux.sock)"),
         QStringLiteral("path"));
     parser.addOption(socketOption);
     parser.process(app);

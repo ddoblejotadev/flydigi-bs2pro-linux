@@ -15,17 +15,29 @@ Rectangle {
 
     implicitHeight: content.implicitHeight + 44
 
-    // A local draft, not a saved curve: daemon readback has no verified Custom
-    // index. Never seed RPMs from an arbitrary curve or invent official defaults.
+    // The editor seeds from the locally saved curve when one exists. Daemon
+    // readback still has no verified Custom index, so points are never inferred
+    // from firmware state.
     Dialog {
         id: curveEditor
         objectName: "customCurveEditor"
         parent: Overlay.overlay
-        anchors.centerIn: parent
+        popupType: Popup.Item
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
         width: Math.min(380, parent ? parent.width - 24 : 380)
         modal: true
+        dim: true
         title: "Custom cooling curve"
         property string feedback: ""
+        onOpened: {
+            const saved = backend.savedCustomCurve;
+            for (let i = 0; i < pointRows.count; ++i) {
+                pointRows.itemAt(i).temperatureText = String(saved.length === 8 ? saved[i].temp_c : 30 + i * 10);
+                pointRows.itemAt(i).rpmText = saved.length === 8 ? String(saved[i].rpm) : "";
+            }
+            feedback = "";
+        }
         readonly property int rpmCap: Math.min(4000, backend.supplyMaxRpm)
         readonly property var points: {
             const result = [];
@@ -50,7 +62,7 @@ Rectangle {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: "Draft only. Enter 8 points: 30–100 °C in increasing order, "
+                text: "Saved on this computer. Enter 8 points: 30–100 °C in increasing order, "
                     + "500–" + curveEditor.rpmCap + " RPM. RPM may decrease."
             }
             Repeater {
@@ -58,8 +70,8 @@ Rectangle {
                 model: 8
                 delegate: RowLayout {
                     required property int index
-                    readonly property alias temperatureText: temperature.text
-                    readonly property alias rpmText: rpm.text
+                    property alias temperatureText: temperature.text
+                    property alias rpmText: rpm.text
                     readonly property alias temperatureValid: temperature.acceptableInput
                     readonly property alias rpmValid: rpm.acceptableInput
                     Label { text: (index + 1) + "."; Layout.preferredWidth: 18 }
@@ -109,6 +121,14 @@ Rectangle {
                 Button { text: "Close"; onClicked: curveEditor.close() }
                 Item { Layout.fillWidth: true }
                 Button {
+                    objectName: "customCurveSave"
+                    text: "Save locally"
+                    enabled: curveEditor.points.length === 8
+                    onClicked: curveEditor.feedback = backend.saveCustomCurve(curveEditor.points)
+                        ? "Saved locally; cooling is unchanged."
+                        : "Could not save locally. Previous curve is unchanged."
+                }
+                Button {
                     objectName: "customCurveApply"
                     text: "Submit custom"
                     enabled: backend.connected && curveEditor.points.length === 8
@@ -156,7 +176,7 @@ Rectangle {
                         objectName: modelData.isManual ? "manualMode" : "automaticMode"
 
                         readonly property bool selected: modelData.isManual
-                            ? backend.manual : backend.smartMode
+                            ? (!backend.smartMode && (backend.manual || backend.fixedGear)) : backend.smartMode
 
                         width: 78
                         height: 28
@@ -181,61 +201,13 @@ Rectangle {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 if (parent.modelData.isManual)
-                                    backend.holdSpeed(Math.max(500, backend.targetRpm));
+                                    backend.writeGear("standard", Math.min(2400, backend.supplyMaxRpm));
                                 else
                                     backend.setAutomatic();
                             }
                         }
                     }
                 }
-            }
-        }
-
-        Slider {
-            id: slider
-
-            Layout.fillWidth: true
-            visible: backend.manual
-            from: 0
-            to: Math.max(500, backend.supplyMaxRpm)
-            stepSize: 50
-            value: backend.manual ? backend.manualRpm : backend.targetRpm
-
-            Connections {
-                target: backend
-                function onChanged() {
-                    if (!slider.pressed)
-                        slider.value = backend.manual ? backend.manualRpm : backend.targetRpm;
-                }
-            }
-
-            onMoved: backend.holdSpeed(Math.round(value))
-
-            background: Rectangle {
-                x: 0
-                y: (parent.height - height) / 2
-                width: parent.width
-                height: 6
-                radius: 3
-                color: Theme.line
-
-                Rectangle {
-                    width: parent.width * slider.visualPosition
-                    height: parent.height
-                    radius: 3
-                    color: slider.pressed ? Theme.warn : Theme.accent
-                }
-            }
-
-            handle: Rectangle {
-                x: slider.visualPosition * (slider.width - width)
-                y: (slider.height - height) / 2
-                width: 18
-                height: 18
-                radius: 9
-                color: Theme.text
-                border.width: 3
-                border.color: slider.pressed ? Theme.warn : Theme.accent
             }
         }
 
@@ -301,7 +273,6 @@ Rectangle {
             font.pixelSize: 12
         }
 
-        // Official Smart presets; highlight readback, never the requested index.
         RowLayout {
             Layout.fillWidth: true
             spacing: 6
@@ -316,14 +287,24 @@ Rectangle {
                     text: modelData
                     font.pixelSize: 13
                     highlighted: backend.curvePreset === modelData.toLowerCase()
-                    enabled: backend.connected
-                    onClicked: backend.setCurvePreset(index)
+                    enabled: backend.connected && backend.smartMode
+                    onClicked: {
+                        if (index !== 2) {
+                            backend.setCurvePreset(index);
+                        } else if (backend.savedCustomCurve.length !== 8) {
+                            curveEditor.open();
+                        } else if (!backend.setCustomCurve(backend.savedCustomCurve)) {
+                            curveEditor.open();
+                            curveEditor.feedback = "Saved curve cannot be applied with the current supply limit. Edit the points first.";
+                        }
+                    }
                 }
             }
             Button {
                 objectName: "editCustomCurve"
                 text: "Edit…"
                 implicitHeight: 28
+                enabled: backend.connected && backend.smartMode
                 Accessible.name: "Edit custom cooling curve"
                 onClicked: curveEditor.open()
             }
@@ -437,7 +418,9 @@ Rectangle {
                                     implicitHeight: 30
                                     text: modelData + " rpm"
                                     font.pixelSize: 12
-                                    enabled: gearCard.modelData.allowed
+                                    enabled: backend.connected && !backend.smartMode
+                                        && (backend.manual || backend.fixedGear)
+                                        && gearCard.modelData.allowed
                                         && modelData <= backend.supplyMaxRpm
                                     highlighted: gearCard.active && backend.targetRpm === modelData
                                     onClicked: backend.writeGear(gearCard.modelData.name, modelData)

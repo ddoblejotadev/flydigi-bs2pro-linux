@@ -130,7 +130,7 @@ Item {
             text: Math.round(root.value)
             color: Theme.text
             font.family: Theme.mono
-            font.pixelSize: 108
+            font.pixelSize: Math.max(28, Math.min(64, Math.round(Math.min(root.width, root.height) * 0.18)))
             font.weight: Font.Bold
         }
 
