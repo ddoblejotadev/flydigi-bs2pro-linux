@@ -3,6 +3,7 @@
 #include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTest>
@@ -47,19 +48,24 @@ private slots:
             const qreal viewport = scroll->property("height").toReal();
             const qreal content = scroll->property("contentHeight").toReal();
             QVERIFY2(viewport > 0, "scroll viewport has no height");
-            QVERIFY2(content >= viewport, "scroll content is shorter than the viewport");
+            QVERIFY2(content > 0, "scroll content has no height");
 
             auto *gauge = window->findChild<QObject *>(QStringLiteral("rpmModeIndicator"));
             QVERIFY2(gauge && gauge->property("visible").toBool(), "RPM mode indicator is not visible");
 
-            auto *controls = window->findChild<QObject *>(QStringLiteral("coolingControls"));
-            QVERIFY2(controls && controls->property("height").toReal() > 0,
-                     "cooling controls are not laid out");
+            auto *controls = window->findChild<QQuickItem *>(QStringLiteral("coolingControls"));
+            QVERIFY2(controls && controls->height() > 0, "cooling controls are not laid out");
 
-            if (content > viewport) {
-                scroll->setProperty("contentY", content - viewport);
-                QTRY_VERIFY(scroll->property("contentY").toReal() > 0);
-            }
+            // Content shorter than the viewport is valid: the page just does not
+            // need to scroll. What must always hold is that the last control can
+            // be reached, either because it already fits or by scrolling to the end.
+            const qreal maxY = qMax<qreal>(0, content - viewport);
+            scroll->setProperty("contentY", maxY);
+            QTRY_COMPARE(scroll->property("contentY").toReal(), maxY);
+            QTRY_VERIFY2(controls->mapRectToItem(window->contentItem(),
+                    QRectF(0, 0, controls->width(), controls->height())).bottom()
+                    <= window->height() + 1,
+                "cooling controls cannot be reached by scrolling");
         }
 
         window->close();
