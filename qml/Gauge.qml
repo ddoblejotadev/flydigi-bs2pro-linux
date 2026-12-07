@@ -13,6 +13,8 @@ Item {
     property real limit: 4000
     property bool manual: false
     property string leading: ""
+    property string modeLabel: "UNKNOWN"
+    property color modeColor: Theme.muted
 
     readonly property real clamped: Math.min(value, ceiling) / Math.max(ceiling, 1)
     readonly property int percent: Math.round(100 * clamped)
@@ -128,7 +130,7 @@ Item {
             text: Math.round(root.value)
             color: Theme.text
             font.family: Theme.mono
-            font.pixelSize: 72
+            font.pixelSize: Math.max(28, Math.min(64, Math.round(Math.min(root.width, root.height) * 0.18)))
             font.weight: Font.Bold
         }
 
@@ -137,11 +139,34 @@ Item {
             text: "RPM"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 11
+            font.pixelSize: 13
             font.letterSpacing: 4
         }
 
-        Item { width: 1; height: 14 }
+        Rectangle {
+            objectName: "rpmModeIndicator"
+            anchors.horizontalCenter: parent.horizontalCenter
+            implicitWidth: modeText.implicitWidth + 24
+            width: implicitWidth
+            height: 26
+            radius: 13
+            color: Qt.rgba(root.modeColor.r, root.modeColor.g, root.modeColor.b, 0.16)
+            border.width: 1
+            border.color: Qt.rgba(root.modeColor.r, root.modeColor.g, root.modeColor.b, 0.55)
+
+            Text {
+                id: modeText
+                anchors.centerIn: parent
+                text: root.modeLabel
+                color: root.modeColor
+                font.family: Theme.ui
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1.1
+            }
+        }
+
+        Item { width: 1; height: 10 }
 
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -151,14 +176,14 @@ Item {
                 text: "target"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 12
+                font.pixelSize: 14
             }
 
             Text {
                 text: Math.round(root.target)
                 color: Theme.text
                 font.family: Theme.mono
-                font.pixelSize: 12
+                font.pixelSize: 14
                 font.weight: Font.DemiBold
             }
         }
@@ -169,7 +194,7 @@ Item {
             text: root.leading.length > 0 ? "curve " + root.leading : ""
             color: Theme.accent
             font.family: Theme.ui
-            font.pixelSize: 11
+            font.pixelSize: 13
             topPadding: 2
         }
 
@@ -179,7 +204,7 @@ Item {
             text: "held by hand"
             color: Theme.warn
             font.family: Theme.ui
-            font.pixelSize: 11
+            font.pixelSize: 13
             topPadding: 2
         }
     }

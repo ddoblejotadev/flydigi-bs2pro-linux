@@ -9,8 +9,8 @@ Window {
     visible: true
     width: 1180
     height: 840
-    minimumWidth: 820
-    minimumHeight: 560
+    minimumWidth: 420
+    minimumHeight: 360
     title: "Space Station — " + (backend.model.length > 0 ? backend.model : "Flydigi cooler")
     color: Theme.bg
 
@@ -40,18 +40,6 @@ Window {
         onActivated: backend.setLightMode("off")
     }
 
-    Repeater {
-        model: [1, 2, 3, 4, 5]
-
-        delegate: Item {
-            required property int modelData
-            Shortcut {
-                sequence: modelData.toString()
-                onActivated: backend.setLightEffect(modelData)
-            }
-        }
-    }
-
     Rectangle {
         anchors.fill: parent
 
@@ -75,10 +63,25 @@ Window {
             }
         }
 
-        ColumnLayout {
+        Flickable {
+            id: pageFlickable
+            objectName: "pageScroll"
             anchors.fill: parent
-            anchors.margins: 26
-            spacing: 18
+            clip: true
+            contentWidth: width
+            contentHeight: pageLayout.implicitHeight + 48
+            boundsBehavior: Flickable.StopAtBounds
+
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+            }
+
+            ColumnLayout {
+                id: pageLayout
+                x: 20
+                y: 20
+                width: Math.max(0, pageFlickable.width - 40)
+                spacing: 16
 
             // Header ---------------------------------------------------------
             RowLayout {
@@ -126,7 +129,7 @@ Window {
                         text: "SPACE STATION"
                         color: Theme.muted
                         font.family: Theme.ui
-                        font.pixelSize: 10
+                        font.pixelSize: 12
                         font.letterSpacing: 3
                     }
 
@@ -134,7 +137,7 @@ Window {
                         text: backend.model.length > 0 ? backend.model : "Flydigi cooler"
                         color: Theme.text
                         font.family: Theme.ui
-                        font.pixelSize: 23
+                        font.pixelSize: 26
                         font.weight: Font.DemiBold
                     }
                 }
@@ -155,13 +158,13 @@ Window {
                 }
 
                 Pill {
-                    visible: backend.transport.length > 0
+                    visible: window.width >= 760 && backend.transport.length > 0
                     label: backend.transport === "bluetooth" ? "BLUETOOTH" : "CABLE"
                     tone: Theme.muted
                 }
 
                 Pill {
-                    visible: backend.supply.length > 0
+                    visible: window.width >= 760 && backend.supply.length > 0
                     label: backend.supply === "full"
                            ? "SUPPLY FULL"
                            : backend.supply === "medium"
@@ -173,15 +176,18 @@ Window {
             }
 
             // Body -----------------------------------------------------------
-            RowLayout {
+            GridLayout {
+                id: bodyLayout
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 18
+                columns: window.width >= 980 ? 2 : 1
+                columnSpacing: 18
+                rowSpacing: 18
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.minimumWidth: 460
+                    Layout.fillHeight: bodyLayout.columns === 2
+                    Layout.preferredHeight: bodyLayout.columns === 2 ? -1 : Math.max(280, Math.min(420, window.width * 0.6))
+                    Layout.minimumHeight: 260
                     radius: Theme.radius
                     color: Theme.surface
                     border.width: 1
@@ -189,7 +195,7 @@ Window {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 20
+                        anchors.margins: 16
                         spacing: 6
 
                         RowLayout {
@@ -199,7 +205,7 @@ Window {
                                 text: "COOLING"
                                 color: Theme.muted
                                 font.family: Theme.ui
-                                font.pixelSize: 11
+                                font.pixelSize: 13
                                 font.weight: Font.DemiBold
                                 font.letterSpacing: 2
                             }
@@ -221,29 +227,34 @@ Window {
                             limit: backend.supplyMaxRpm
                             manual: backend.manual
                             leading: backend.leading
+                            modeLabel: !backend.connected ? "OFFLINE"
+                                : backend.manual ? "MANUAL"
+                                : backend.smartMode ? "AUTO"
+                                : backend.fixedGear ? "GEAR"
+                                : "UNKNOWN"
+                            modeColor: !backend.connected ? Theme.bad
+                                : backend.manual ? Theme.warn
+                                : backend.smartMode ? Theme.accent
+                                : backend.fixedGear ? Theme.good
+                                : Theme.muted
                         }
                     }
                 }
 
-                ScrollView {
-                    id: sideScroll
-                    Layout.preferredWidth: 430
-                    Layout.fillHeight: true
-                    clip: true
-                    ScrollBar.vertical.policy: ScrollBar.AsNeeded
-                    contentWidth: availableWidth
+                ColumnLayout {
+                    id: sideColumn
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: bodyLayout.columns === 2 ? 430 : -1
+                    Layout.maximumWidth: bodyLayout.columns === 2 ? 430 : -1
+                    spacing: 18
 
-                    ColumnLayout {
-                        width: sideScroll.availableWidth
-                        spacing: 18
+                    TempList {
+                        Layout.fillWidth: true
+                    }
 
-                        TempList {
-                            Layout.fillWidth: true
-                        }
-
-                        Controls {
-                            Layout.fillWidth: true
-                        }
+                    Controls {
+                        objectName: "coolingControls"
+                        Layout.fillWidth: true
                     }
                 }
             }
@@ -257,7 +268,7 @@ Window {
                     text: "CURVES"
                     color: Theme.muted
                     font.family: Theme.ui
-                    font.pixelSize: 10
+                    font.pixelSize: 12
                     font.weight: Font.DemiBold
                     font.letterSpacing: 2
                 }
@@ -292,10 +303,11 @@ Window {
                     text: backend.socketPath
                     color: Theme.muted
                     font.family: Theme.mono
-                    font.pixelSize: 10
+                    font.pixelSize: 12
                     opacity: 0.6
                 }
             }
+        }
         }
     }
 }

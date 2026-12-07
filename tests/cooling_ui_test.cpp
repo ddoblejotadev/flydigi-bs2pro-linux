@@ -9,6 +9,7 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickView>
+#include <QQmlComponent>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -59,10 +60,10 @@ private:
         QVERIFY(automatic);
         QVERIFY(manualMode);
         QCOMPARE(automatic->property("selected").toBool(), smart);
-        QCOMPARE(manualMode->property("selected").toBool(), manual);
+        QCOMPARE(manualMode->property("selected").toBool(), manual || (!smart && backend->fixedGear()));
         // Check the rendered rectangle properties too, not just the selection flags.
         QCOMPARE(automatic->property("color").value<QColor>().alpha() > 0, smart);
-        QCOMPARE(manualMode->property("color").value<QColor>().alpha() > 0, manual);
+        QCOMPARE(manualMode->property("color").value<QColor>().alpha() > 0, manual || (!smart && backend->fixedGear()));
         for (int i = 0; i < gearNames.size(); ++i) {
             auto *card = item("gear_" + gearNames[i]);
             QVERIFY(card);
@@ -89,7 +90,7 @@ private:
 
     void openDraft()
     {
-        report({{"reply", "status"}, {"connected", true}, {"fixed_gear", true},
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", true},
                 {"target_rpm", 1700}, {"curve_preset", "quiet"}, {"supply_max_rpm", 2700}});
         click("editCustomCurve");
         QTRY_VERIFY(item("customCurveApply") && item("customCurveApply")->isVisible());
@@ -112,6 +113,10 @@ private slots:
     void init()
     {
         QVERIFY(directory.isValid());
+        // A failed init() skips cleanup(), so a previous server may still be
+        // listening when the next data row starts.
+        if (server.isListening())
+            server.close();
         QVERIFY(server.listen(directory.filePath("daemon.sock")));
         connect(&server, &QLocalServer::newConnection, this, [this] {
             while (auto *socket = server.nextPendingConnection()) {
@@ -309,13 +314,15 @@ private slots:
                 {"target_rpm", 1700}, {"curve_preset", "quiet"}});
         QVERIFY(item("curvePreset_quiet"));
         QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
-        // Selecting the current curve resumes Auto when it is not active.
-        click("curvePreset_quiet");
+        // Presets are unavailable until Auto is selected.
+        QVERIFY(!item("curvePreset_quiet")->isEnabled());
+        click("automaticMouseArea");
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.first(), QByteArray("{\"request\":\"set_automatic\"}\n"));
         QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", true}});
         checkUi(true, false, {}, "Smart Speed active");
-        for (const auto &name : {QString("performance"), QString("custom"), QString("quiet")}) {
+        for (const auto &name : {QString("performance"), QString("quiet")}) {
             requests.clear();
             click("curvePreset_" + name);
             QTRY_COMPARE(requests.size(), 1);
@@ -334,6 +341,40 @@ private slots:
         checkUi(true, false, {}, "Smart Speed active");
     }
 
+    void savedCustomCanBeEditedAndActivated()
+    {
+        QTemporaryDir savedDirectory;
+        QVERIFY(savedDirectory.isValid());
+        qputenv("XDG_CONFIG_HOME", savedDirectory.path().toUtf8());
+        openDraft();
+        click("customCurveSave");
+        QVERIFY(requests.isEmpty());
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        click("editCustomCurve");
+        QTRY_VERIFY(item("curveRpm_0") && item("curveRpm_0")->isVisible());
+        QCOMPARE(item("curveRpm_0")->property("text").toString(), QString("2700"));
+        QCOMPARE(item("curveRpm_7")->property("text").toString(), QString("500"));
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        click("curvePreset_custom");
+        QTRY_COMPARE(requests.size(), 1);
+        const auto request = QJsonDocument::fromJson(requests.first()).object();
+        QCOMPARE(request.value("request").toString(), QString("set_curve_preset"));
+        QCOMPARE(request.value("preset").toString(), QString("custom"));
+        QJsonArray points;
+        for (int i = 0; i < 8; ++i)
+            points.append(QJsonObject{{"temp_c", 30 + i * 10}, {"rpm", i == 0 ? 2700 : 500}});
+        QCOMPARE(request.value("points").toArray(), points);
+    }
+
+    void customWithoutSavedCurveOpensEditor()
+    {
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", true}});
+        click("curvePreset_custom");
+        QTRY_VERIFY(item("customCurveApply") && item("customCurveApply")->isVisible());
+        QVERIFY(requests.isEmpty());
+    }
+
     void customCurveSubmission()
     {
         QVERIFY(item("editCustomCurve"));
@@ -347,12 +388,12 @@ private slots:
         QCOMPARE(requests.first(), QJsonDocument(QJsonObject{{"request", "set_curve_preset"},
             {"preset", "custom"}, {"points", points}}).toJson(QJsonDocument::Compact) + '\n');
         QCOMPARE(changed.count(), 0);
-        checkUi(false, false, "quiet", "fixed gear: 1700 rpm");
+        checkUi(true, false, {}, "Smart Speed active");
         QCOMPARE(item("customCurveFeedback")->property("text").toString(),
                  QString("Submitted; awaiting daemon confirmation."));
         report({{"reply", "error"}, {"message", "curve rejected"}});
         QCOMPARE(item("customCurveProblem")->property("text").toString(), QString("curve rejected"));
-        checkUi(false, false, "quiet", "fixed gear: 1700 rpm");
+        checkUi(true, false, {}, "Smart Speed active");
         QCOMPARE(requests.size(), 1);
         report({{"reply", "status"}, {"connected", true}, {"smart_mode", true},
                 {"curve_preset", "custom"}});
@@ -389,7 +430,7 @@ private slots:
         QVERIFY(requests.isEmpty());
         QCOMPARE(changed.count(), 0);
         QCOMPARE(backend->curvePreset(), QString("quiet"));
-        checkUi(false, false, "quiet", "fixed gear: 1700 rpm");
+        checkUi(true, false, {}, "Smart Speed active");
     }
 
     void draftSurvivesSupplyChangeAndDisconnect()
@@ -412,30 +453,37 @@ private slots:
         QVERIFY(requests.isEmpty());
     }
 
+    void manualUsesStoredGearsOnly()
+    {
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", true},
+                {"supply_max_rpm", 2700}});
+        QVERIFY(!item("gearLevel_standard_2400")->isEnabled());
+        click("manualMouseArea");
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.first(), QByteArray("{\"gear\":\"standard\",\"request\":\"set_gear\",\"rpm\":2400}\n"));
+        report({{"reply", "status"}, {"connected", true}, {"fixed_gear", true}, {"target_rpm", 2400}});
+        QVERIFY(item("manualMode")->property("selected").toBool());
+        QVERIFY(item("gearLevel_standard_2400")->isEnabled());
+        QVERIFY(!item("editCustomCurve")->isEnabled());
+        QVERIFY(!item("curvePreset_quiet")->isEnabled());
+    }
+
     void closingDraftPreservesManualAndGearControls()
     {
-        QVERIFY(item("editCustomCurve"));
         openDraft();
         QTest::keyClick(view.get(), Qt::Key_Escape);
-        // Closed popups leave the window's visual tree entirely.
         QTRY_VERIFY(!item("customCurveApply") || !item("customCurveApply")->isVisible());
         QVERIFY(requests.isEmpty());
         click("manualMouseArea");
         QTRY_COMPARE(requests.size(), 1);
-        QCOMPARE(requests.first(), QByteArray("{\"request\":\"set_manual\",\"rpm\":1700}\n"));
-        checkUi(false, false, "quiet", "fixed gear: 1700 rpm");
-        report({{"reply", "status"}, {"manual", true}, {"manual_rpm", 1700}});
-        checkUi(false, true, {}, "Linux manual override: 1700 rpm");
-        click("gear_standard");
-        QTRY_COMPARE(requests.size(), 2);
-        QCOMPARE(requests.last(), QByteArray("{\"gear\":\"standard\",\"request\":\"set_gear\",\"rpm\":2400}\n"));
-        checkUi(false, true, {}, "Linux manual override: 1700 rpm");
+        QCOMPARE(requests.first(), QByteArray("{\"gear\":\"standard\",\"request\":\"set_gear\",\"rpm\":2400}\n"));
         report({{"reply", "status"}, {"fixed_gear", true}, {"target_rpm", 2400}});
-        checkUi(false, false, "standard", "fixed gear: 2400 rpm");
+        checkUi(false, true, "standard", "fixed gear: 2400 rpm");
     }
 
     void manualGearLevelsAreRenderedExactly()
     {
+        report({{"reply", "status"}, {"connected", true}, {"fixed_gear", true}});
         const QList<QPair<QString, QList<int>>> expected{
             {"quiet", {1300, 1700, 1900}},
             {"standard", {2100, 2400, 2700}},
@@ -452,6 +500,25 @@ private slots:
             }
         }
         QVERIFY(requests.isEmpty());
+    }
+
+    void rpmModeIndicatorUsesReadbackLabel()
+    {
+        QQmlComponent component(view->engine(),
+                                QUrl("qrc:/qt/qml/FlydigiSpace/qml/Gauge.qml"));
+        QVERIFY2(component.status() == QQmlComponent::Ready,
+                 qPrintable(component.errorString()));
+        std::unique_ptr<QObject> gauge(component.create());
+        QVERIFY(gauge);
+
+        const QStringList labels{"OFFLINE", "MANUAL", "AUTO", "GEAR", "UNKNOWN"};
+        for (const auto &label : labels) {
+            gauge->setProperty("modeLabel", label);
+            QCOMPARE(gauge->property("modeLabel").toString(), label);
+        }
+        auto *indicator = gauge->findChild<QQuickItem *>("rpmModeIndicator");
+        QVERIFY(indicator);
+        QCOMPARE(indicator->property("width").toReal() > 0, true);
     }
 
     void reportedModes_data()

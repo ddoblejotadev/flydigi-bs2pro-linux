@@ -8,7 +8,7 @@
 #include <QTimer>
 #include <QVariantList>
 
-/// Client for the flydigictld daemon.
+/// Client for the built-in flydigi-bs2pro-linux daemon.
 ///
 /// The daemon speaks newline-delimited JSON over a unix socket: one connection
 /// for requests, another one subscribed to the live status stream. Nothing here
@@ -48,6 +48,7 @@ class Backend : public QObject
     Q_PROPERTY(int currentCurve READ currentCurve NOTIFY changed)
     Q_PROPERTY(QVariantList curves READ curves NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
+    Q_PROPERTY(QVariantList savedCustomCurve READ savedCustomCurve NOTIFY changed)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -89,6 +90,7 @@ public:
     QVariantList gears() const { return m_gears; }
     QVariantList demands() const { return m_demands; }
     QString problem() const { return m_problem; }
+    QVariantList savedCustomCurve() const;
 
 public slots:
     /// Ask the daemon for everything a fresh window needs.
@@ -108,6 +110,8 @@ public slots:
     /// Returns false without side effects for invalid input or no connection.
     /// True means submitted, not acknowledged or persisted. Readback is daemon-owned.
     bool setCustomCurve(const QVariantList &points);
+    /// Save locally without sending a device command; failure preserves the old file.
+    bool saveCustomCurve(const QVariantList &points);
 
     /// Rewrite one of the four speeds stored in the cooler.
     void writeGear(const QString &name, int rpm);

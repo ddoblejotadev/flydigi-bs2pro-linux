@@ -279,21 +279,29 @@ fn prepare_command_session() -> Result<(Session, StatusResponse), String> {
     Ok((session, before))
 }
 
-fn finish_command(session: &mut Session, reports: &[Report]) -> Result<StatusResponse, String> {
+fn finish_command_with<F>(session: &mut Session, reports: &[Report], expected: F) -> Result<StatusResponse, String>
+where
+    F: Fn(&StatusResponse) -> bool,
+{
     session.execute_reports(reports).map_err(|error| error.to_string())?;
     // Status notifications arrive independently of command ACKs. A single
     // immediate read can land between reports, so retry bounded readback only;
-    // never replay the HID mutation.
-    for attempt in 0..3 {
+    // never replay the HID mutation. The predicate checks semantic state, not
+    // merely transport connectivity.
+    for attempt in 0..5 {
         let after = session.status();
-        if after.connected {
+        if after.connected && expected(&after) {
             return Ok(after);
         }
-        if attempt < 2 {
+        if attempt < 4 {
             thread::sleep(Duration::from_millis(50));
         }
     }
     Err("command not confirmed by status readback".to_string())
+}
+
+fn finish_command(session: &mut Session, reports: &[Report]) -> Result<StatusResponse, String> {
+    finish_command_with(session, reports, |status| status.connected)
 }
 
 pub fn execute_set_gear(gear: crate::command::Gear, rpm: u16) -> Result<StatusResponse, String> {
@@ -301,7 +309,9 @@ pub fn execute_set_gear(gear: crate::command::Gear, rpm: u16) -> Result<StatusRe
     let limit = before.supply_max_rpm.ok_or_else(|| "supply is undecided".to_string())?;
     let reports = crate::command::encode_set_gear(session.device.transport(), gear, rpm, limit)
         .map_err(|error| error.to_string())?;
-    finish_command(&mut session, &reports)
+    finish_command_with(&mut session, &reports, |status| {
+        status.fixed_gear && status.smart_mode == Some(false)
+    })
 }
 
 pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, String> {
@@ -320,7 +330,7 @@ pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, String> {
 pub fn execute_set_automatic() -> Result<StatusResponse, String> {
     let (mut session, _) = prepare_command_session()?;
     let reports = crate::command::encode_set_automatic(session.device.transport());
-    finish_command(&mut session, &reports)
+    finish_command_with(&mut session, &reports, |status| status.smart_mode == Some(true))
 }
 
 pub fn execute_set_manual(rpm: u16) -> Result<StatusResponse, String> {

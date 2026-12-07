@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.1.26] - 2026-12-06
+
+### Added
+
+- Responsive dashboard layout with page scrolling, a narrower two-column breakpoint, and an AUTO/MANUAL/GEAR/OFFLINE badge derived from daemon readback beside the RPM gauge.
+- Local custom-curve persistence: save points on this computer, reopen them in the editor, and apply the saved curve from the Custom preset without a separate device write.
+- Offscreen layout regression test covering the supported window sizes.
+
+### Fixed
+
+- Default the GUI and daemon to `$XDG_RUNTIME_DIR/flydigi-bs2pro-linux.sock`, so a manually started daemon no longer depends on a legacy system path.
+- Manual mode selects a valid stored gear instead of a free-form RPM slider.
+- Preset buttons follow confirmed Smart Speed readback instead of optimistic selection.
+
+### Limitations
+
+- RGB brightness, custom colors, presets, and animated effects remain unavailable until BS2 Pro-specific HID frames and pattern readback are verified.
+- `community-thrm-provisional` is a provisional community curve, not an official Flydigi curve.
+
+## [0.1.18 - 0.1.25] - 2026-10-30
+
+Incremental AppImage, Debian, installer, curve, and readback fixes. See the release notes for each tag.
+
 ## [0.1.17] - 2026-10-29
 
 ### Added

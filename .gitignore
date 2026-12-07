@@ -8,3 +8,8 @@ CMakeUserPresets.json
 *.user
 .idea/
 .vscode/
+
+# Local reverse-engineering evidence and ODD recovery mirrors.
+research/
+odd/*
+!odd/tasks

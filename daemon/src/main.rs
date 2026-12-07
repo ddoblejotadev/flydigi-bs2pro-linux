@@ -27,7 +27,7 @@ use thiserror::Error;
 use flydigi_bs2pro_linux_daemon::command::Gear;
 use flydigi_bs2pro_linux_daemon::session::{execute_set_gear, execute_set_manual, execute_set_rgb_power, wake_and_status};
 
-const DEFAULT_SOCKET: &str = "/run/flydigictl/flydigictl.sock";
+const SOCKET_NAME: &str = "flydigi-bs2pro-linux.sock";
 static AUTO_RUNNING: AtomicBool = AtomicBool::new(false);
 static AUTO_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
@@ -121,10 +121,20 @@ enum DaemonError {
     ShortWrite { actual: usize, expected: usize },
 }
 
+fn default_socket_in(runtime: Option<PathBuf>) -> PathBuf {
+    runtime
+        .unwrap_or_else(std::env::temp_dir)
+        .join(SOCKET_NAME)
+}
+
+fn default_socket() -> PathBuf {
+    default_socket_in(env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
+}
+
 fn socket_path() -> PathBuf {
     env::var_os("FLYDIGI_SOCKET")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET))
+        .unwrap_or_else(default_socket)
 }
 
 fn write_json<T: serde::Serialize>(stream: &mut UnixStream, value: &T) -> Result<(), DaemonError> {
@@ -372,5 +382,24 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("flydigi-bs2pro-linux-daemon: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_socket_in;
+    use std::path::PathBuf;
+
+    #[test]
+    fn packaged_socket_lives_in_the_session_runtime_dir() {
+        assert_eq!(
+            default_socket_in(Some(PathBuf::from("/run/user/1000"))),
+            PathBuf::from("/run/user/1000/flydigi-bs2pro-linux.sock")
+        );
+    }
+
+    #[test]
+    fn missing_runtime_dir_falls_back_to_a_temp_socket() {
+        assert!(default_socket_in(None).ends_with("flydigi-bs2pro-linux.sock"));
     }
 }

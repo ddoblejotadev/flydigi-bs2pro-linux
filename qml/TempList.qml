@@ -26,7 +26,7 @@ Rectangle {
                 text: "SENSORS"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 11
+                font.pixelSize: 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 2
             }
@@ -36,7 +36,7 @@ Rectangle {
                 text: "no readings"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 11
+                font.pixelSize: 13
             }
         }
 
@@ -55,7 +55,7 @@ Rectangle {
                     color: Theme.text
                     elide: Text.ElideRight
                     font.family: Theme.ui
-                    font.pixelSize: 13
+                    font.pixelSize: 15
                 }
 
                 Rectangle {
@@ -84,7 +84,7 @@ Rectangle {
                     text: modelData.value + "°C"
                     color: Theme.text
                     font.family: Theme.mono
-                    font.pixelSize: 13
+                    font.pixelSize: 15
                     font.weight: Font.DemiBold
                 }
             }

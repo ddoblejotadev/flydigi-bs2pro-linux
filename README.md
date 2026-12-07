@@ -49,7 +49,22 @@ The `.deb` installs the GUI, the built-in daemon, desktop entry, icon, and QML r
 
 ### Arch Linux and Omarchy
 
-The project does not publish an Arch package yet. Use the AppImage for the easiest local installation:
+A native Arch package definition is available at `packaging/arch/PKGBUILD`. It is validated locally with `makepkg`, but it is **not published to the AUR yet**. The package tracks the stable `v0.1.25` release tarball; unpublished branch commits are never pulled implicitly.
+
+To build and install the package locally from a repository checkout:
+
+```sh
+cd packaging/arch
+makepkg -si
+```
+
+The package installs the GUI, built-in daemon, user systemd service, wrapper, desktop entry, icon, QML resources, and session-scoped udev rule. Launching the desktop entry starts the user daemon through the wrapper. Optional persistent activation is explicit:
+
+```sh
+systemctl --user enable --now flydigi-bs2pro-linux-daemon.service
+```
+
+AppImage and `.deb` remain separate channels. Use the AppImage for the easiest local installation:
 
 ```sh
 mkdir -p ~/.local/opt/flydigi-bs2pro-linux
@@ -106,8 +121,9 @@ The installed executable is `flydigi-bs2pro-linux`; the daemon is built and inst
 
 ### Cooling
 
-- Explicit AUTO/Smart Speed state from daemon readback.
-- Linux manual override separate from official Smart Speed and fixed gears.
+- Explicit AUTO/Smart Speed state from semantic daemon readback; mode changes are not accepted from `connected=true` alone.
+- Manual mode and stored gears remain separate from the official Smart Speed presets; the GUI selects a validated gear level instead of a free-form RPM slider.
+- Host-side AUTO uses the CPU Package hwmon sensor and is labeled `community-thrm-provisional`; this is not a claim of exact Windows curve parity.
 - Official fixed gears with three speed levels:
 
   | Gear | RPM levels |
@@ -120,6 +136,9 @@ The installed executable is `flydigi-bs2pro-linux`; the daemon is built and inst
 - Supply limits disable unavailable levels instead of sending invalid requests.
 - Quiet, Performance, and Custom Smart Speed presets.
 - Eight-point custom curve editor with 30–100 °C temperature bounds and supply-aware RPM validation.
+- In AUTO, Custom opens the editor when no local curve exists; otherwise it submits the saved points. Edit reloads the locally saved curve.
+- **Save locally** stores `custom-curve.json` in Qt's application configuration directory without changing cooling. **Submit custom** sends the current draft to the daemon without saving it; submission is not confirmation.
+- Local curves survive application restarts. A curve exceeding the current supply limit must be edited before it can be applied. Closing the editor discards unsaved edits.
 - State changes are shown as active only after daemon confirmation.
 
 ### Lighting
@@ -145,6 +164,8 @@ The following behavior was observed with a real BS2 Pro:
 - Strong reaches 3300 RPM over Bluetooth.
 - Overclock reaches 4000 RPM over Bluetooth.
 - Full cooler power-cycle reconnects and restores AUTO, curve, and lighting state.
+- Automated acceptance matrix passed on Bluetooth: fixed Standard → AUTO Quiet → fixed Quiet → AUTO Performance → fixed Standard, with ACK/readback and eight one-second physical samples per stage.
+- The reusable hardware check is `python3 tests/hardware_acceptance.py --confirm-hardware`; it changes cooler state and must run with one daemon instance.
 
 Exact vendor curve values from the Windows application are not claimed as verified. Tachometer readings can briefly overshoot the requested target while settling.
 
@@ -160,10 +181,10 @@ The repository includes reproducible packaging entry points:
 
 ```sh
 # Requires linuxdeploy, linuxdeploy-plugin-qt, and appimagetool
-packaging/build-appimage.sh 0.1.0
+packaging/build-appimage.sh 0.1.26
 
 # Requires dpkg-deb; normally run on Debian/Ubuntu or CI
-packaging/build-deb.sh 0.1.0
+packaging/build-deb.sh 0.1.26
 ```
 
 Both scripts package the GUI and the built-in daemon. No external daemon dependency.

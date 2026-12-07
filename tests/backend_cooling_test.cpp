@@ -50,6 +50,25 @@ private:
     }
 
 private slots:
+    void localCustomCurvePersistsWithoutSending()
+    {
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        bool saved = false;
+        QVERIFY(QMetaObject::invokeMethod(backend.get(), "saveCustomCurve",
+            Q_RETURN_ARG(bool, saved), Q_ARG(QVariantList, curve())));
+        QVERIFY(saved);
+        QVERIFY(requests.isEmpty());
+        Backend reopened;
+        QCOMPARE(reopened.property("savedCustomCurve").toList(), curve());
+        auto invalid = curve();
+        invalid.removeLast();
+        QVERIFY(QMetaObject::invokeMethod(backend.get(), "saveCustomCurve",
+            Q_RETURN_ARG(bool, saved), Q_ARG(QVariantList, invalid)));
+        QVERIFY(!saved);
+        QCOMPARE(reopened.property("savedCustomCurve").toList(), curve());
+        QVERIFY(requests.isEmpty());
+    }
+
     void init()
     {
         QVERIFY(directory.isValid());

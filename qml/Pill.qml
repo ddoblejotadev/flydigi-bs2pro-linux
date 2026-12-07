@@ -22,7 +22,7 @@ Rectangle {
         text: pill.label
         color: pill.tone
         font.family: Theme.ui
-        font.pixelSize: 11
+        font.pixelSize: 13
         font.weight: Font.Medium
         font.letterSpacing: 0.6
     }

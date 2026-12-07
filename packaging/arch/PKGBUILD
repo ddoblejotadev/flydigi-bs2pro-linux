@@ -1,0 +1,55 @@
+# Maintainer: flydigi-bs2pro-linux contributors
+pkgname=flydigi-bs2pro-linux
+pkgver=0.1.25
+pkgrel=1
+pkgdesc='Qt/QML control panel and built-in daemon for the Flydigi BS2 Pro cooler'
+arch=('x86_64')
+url='https://github.com/ddoblejotadev/flydigi-bs2pro-linux'
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'systemd')
+makedepends=('cmake' 'ninja' 'rust')
+provides=('flydigi-bs2pro-linux')
+source=(
+    "$pkgname-$pkgver.tar.gz::https://github.com/ddoblejotadev/flydigi-bs2pro-linux/archive/refs/tags/v$pkgver.tar.gz"
+    'flydigi-bs2pro-linux-daemon.service'
+    'flydigi-bs2pro-linux-wrapper'
+)
+sha256sums=(
+    '034e2a2cb0b12eb78fa28488e3cff4047828a440df5350312c0e160a52996aad'
+    'eefdaac6e1352f635bf3965da55fc76adf275445b3a389ea3066e1c5563df061'
+    'a6a5b860fcaf839e52705a3ff296ea694b8c377631acb08e384b5b4aad7c1b61'
+)
+
+build() {
+    cmake -S "$srcdir/$pkgname-$pkgver" -B "$srcdir/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_TESTING=ON
+    cmake --build "$srcdir/build"
+    cargo build --manifest-path "$srcdir/$pkgname-$pkgver/daemon/Cargo.toml" \
+        --locked --release
+}
+
+check() {
+    ctest --test-dir "$srcdir/build" --output-on-failure
+    cargo test --manifest-path "$srcdir/$pkgname-$pkgver/daemon/Cargo.toml" --locked
+}
+
+package() {
+    local root="$srcdir/$pkgname-$pkgver"
+    DESTDIR="$pkgdir" cmake --install "$srcdir/build" --prefix /usr
+    # This generated map embeds the temporary build directory and is not needed
+    # at runtime; the compiled QML module and installed import path are enough.
+    rm -f "$pkgdir/usr/share/flydigi-bs2pro-linux/qml/FlydigiSpace/"*_qml_module_dir_map.qrc
+
+    install -Dm755 "$srcdir/$pkgname-$pkgver/daemon/target/release/flydigi-bs2pro-linux-daemon" \
+        "$pkgdir/usr/bin/flydigi-bs2pro-linux-daemon"
+    install -Dm644 "$root/packaging/70-flydigi-bs2pro-linux.rules" \
+        "$pkgdir/usr/lib/udev/rules.d/70-flydigi-bs2pro-linux.rules"
+    install -Dm644 "$srcdir/flydigi-bs2pro-linux-daemon.service" \
+        "$pkgdir/usr/lib/systemd/user/flydigi-bs2pro-linux-daemon.service"
+    install -Dm755 "$srcdir/flydigi-bs2pro-linux-wrapper" \
+        "$pkgdir/usr/bin/flydigi-bs2pro-linux-wrapper"
+
+    sed -i 's|^Exec=flydigi-bs2pro-linux$|Exec=flydigi-bs2pro-linux-wrapper|' \
+        "$pkgdir/usr/share/applications/flydigi-bs2pro-linux.desktop"
+}
