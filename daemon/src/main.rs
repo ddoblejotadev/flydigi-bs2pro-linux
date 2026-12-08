@@ -101,6 +101,8 @@ fn stop_auto() {
 enum DaemonError {
     #[error("socket setup failed: {0}")]
     Socket(std::io::Error),
+    #[error("another daemon is already listening on {0}")]
+    AlreadyRunning(PathBuf),
     #[error("invalid request: {0}")]
     Json(#[from] serde_json::Error),
     #[error("device not found")]
@@ -346,15 +348,28 @@ fn handle_connection(mut stream: UnixStream) -> Result<(), DaemonError> {
     }
 }
 
+/// Bind the daemon socket without stealing a live one. A stale socket left by
+/// a crashed daemon refuses connections and is replaced; a live daemon is
+/// reported instead so two instances can never split clients between sockets.
+fn bind_listener(path: &Path) -> Result<UnixListener, DaemonError> {
+    if path.exists() {
+        match UnixStream::connect(path) {
+            Ok(_) => return Err(DaemonError::AlreadyRunning(path.to_path_buf())),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                fs::remove_file(path)?;
+            }
+            Err(error) => return Err(DaemonError::Socket(error)),
+        }
+    }
+    UnixListener::bind(path).map_err(DaemonError::Socket)
+}
+
 fn run() -> Result<(), DaemonError> {
     let path = socket_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    if Path::new(&path).exists() {
-        fs::remove_file(&path)?;
-    }
-    let listener = UnixListener::bind(&path)?;
+    let listener = bind_listener(Path::new(&path))?;
     // Set restrictive permissions so only the owner + group can talk.
     if let Some(p) = path.parent() {
         fs::set_permissions(p, fs::Permissions::from_mode(0o755))?;
@@ -387,8 +402,28 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::default_socket_in;
+    use super::{bind_listener, default_socket_in, DaemonError};
+    use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_live_socket_is_never_stolen() {
+        let dir = std::env::temp_dir().join(format!("flydigi-daemon-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("test directory");
+        let path = dir.join("test.sock");
+
+        let first = bind_listener(&path).expect("first bind");
+        assert!(matches!(
+            bind_listener(&path),
+            Err(DaemonError::AlreadyRunning(reported)) if reported == path
+        ));
+
+        drop(first);
+        let replacement = bind_listener(&path).expect("stale socket must be replaceable");
+        drop(replacement);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn packaged_socket_lives_in_the_session_runtime_dir() {
