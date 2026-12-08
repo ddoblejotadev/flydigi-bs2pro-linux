@@ -4,6 +4,7 @@ pub mod command;
 pub mod curve;
 pub mod control;
 pub mod device;
+pub mod operations;
 pub mod protocol;
-pub mod session;
 pub mod sensors;
+pub mod session;
