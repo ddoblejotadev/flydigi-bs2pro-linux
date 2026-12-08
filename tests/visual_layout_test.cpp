@@ -35,7 +35,9 @@ private slots:
         window->show();
         QTest::qWait(300);
 
-        const QList<QSize> sizes{{1180, 840}, {1080, 720}, {800, 600}, {560, 420}, {420, 360}};
+        bool filledViewportChecked = false;
+        const QList<QSize> sizes{{1776, 1071}, {1180, 1400}, {1180, 840}, {1080, 720},
+                                 {800, 600}, {560, 420}, {420, 360}};
         for (const QSize &size : sizes) {
             window->resize(size);
             QTest::qWait(250);
@@ -56,6 +58,23 @@ private slots:
             auto *controls = window->findChild<QQuickItem *>(QStringLiteral("coolingControls"));
             QVERIFY2(controls && controls->height() > 0, "cooling controls are not laid out");
 
+            auto *body = window->findChild<QObject *>(QStringLiteral("bodyLayout"));
+            QVERIFY2(body, "bodyLayout is missing");
+            QCOMPARE(body->property("columns").toInt(), size.width() >= 980 ? 2 : 1);
+
+            // A page shorter than the viewport must fill it: the footer belongs
+            // one 20 px margin above the bottom edge, not right after the cards
+            // with a dark, unused band underneath.
+            auto *footer = window->findChild<QQuickItem *>(QStringLiteral("curvesFooter"));
+            QVERIFY2(footer, "curvesFooter is missing");
+            if (content <= viewport + 1) {
+                filledViewportChecked = true;
+                const qreal footerBottom = footer->mapRectToItem(window->contentItem(),
+                        QRectF(0, 0, footer->width(), footer->height())).bottom();
+                QVERIFY2(qAbs(footerBottom - (viewport - 20)) <= 1.5,
+                         "curvesFooter is not pinned to the bottom margin");
+            }
+
             // Content shorter than the viewport is valid: the page just does not
             // need to scroll. What must always hold is that the last control can
             // be reached, either because it already fits or by scrolling to the end.
@@ -68,6 +87,7 @@ private slots:
                 "cooling controls cannot be reached by scrolling");
         }
 
+        QVERIFY2(filledViewportChecked, "no test size exercised the filled-viewport contract");
         window->close();
     }
 };

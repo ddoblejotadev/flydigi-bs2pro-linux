@@ -69,7 +69,7 @@ Window {
             anchors.fill: parent
             clip: true
             contentWidth: width
-            contentHeight: pageLayout.implicitHeight + 48
+            contentHeight: Math.max(pageLayout.implicitHeight + 40, height)
             boundsBehavior: Flickable.StopAtBounds
 
             ScrollBar.vertical: ScrollBar {
@@ -81,6 +81,7 @@ Window {
                 x: 20
                 y: 20
                 width: Math.max(0, pageFlickable.width - 40)
+                height: Math.max(implicitHeight, pageFlickable.height - 40)
                 spacing: 16
 
             // Header ---------------------------------------------------------
@@ -178,7 +179,9 @@ Window {
             // Body -----------------------------------------------------------
             GridLayout {
                 id: bodyLayout
+                objectName: "bodyLayout"
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 columns: window.width >= 980 ? 2 : 1
                 columnSpacing: 18
                 rowSpacing: 18
@@ -244,6 +247,7 @@ Window {
                 ColumnLayout {
                     id: sideColumn
                     Layout.fillWidth: true
+                    Layout.fillHeight: bodyLayout.columns === 2
                     Layout.preferredWidth: bodyLayout.columns === 2 ? 430 : -1
                     Layout.maximumWidth: bodyLayout.columns === 2 ? 430 : -1
                     spacing: 18
@@ -255,12 +259,14 @@ Window {
                     Controls {
                         objectName: "coolingControls"
                         Layout.fillWidth: true
+                        Layout.fillHeight: bodyLayout.columns === 2
                     }
                 }
             }
 
             // Footer ---------------------------------------------------------
             RowLayout {
+                objectName: "curvesFooter"
                 Layout.fillWidth: true
                 spacing: 10
 
