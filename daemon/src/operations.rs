@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
     Status,
-    Gear(u8),
+    Gear(u8, u16),
     Manual(u16),
     Automatic,
     Rgb(bool),
@@ -16,7 +16,7 @@ pub enum Operation {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Complete(String),
+    Complete { value: String, host_auto: bool },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitError {
@@ -29,13 +29,15 @@ pub enum SubmitError {
 
 pub trait Backend: Send + 'static {
     fn startup_recovery(&mut self) -> Result<bool, String>;
+    fn auto_state_changed(&mut self, _enabled: bool) {}
     fn execute(&mut self, operation: Operation) -> Result<String, String>;
     fn recover(&mut self) -> Result<String, String>;
     fn auto_tick(&mut self) -> Result<(), String>;
 }
 struct Request {
     operation: Operation,
-    reply: SyncSender<Result<String, SubmitError>>,
+    reply: SyncSender<Result<(String, bool), SubmitError>>,
+    deadline: Instant,
 }
 enum Message {
     Request(Request),
@@ -60,13 +62,13 @@ impl Owner {
     ) -> Result<Outcome, SubmitError> {
         let (reply, rx) = mpsc::sync_channel(1);
         self.tx
-            .try_send(Message::Request(Request { operation, reply }))
+            .try_send(Message::Request(Request { operation, reply, deadline: Instant::now() + timeout }))
             .map_err(|e| match e {
                 TrySendError::Full(_) => SubmitError::Full,
                 TrySendError::Disconnected(_) => SubmitError::Closed,
             })?;
         match rx.recv_timeout(timeout) {
-            Ok(Ok(value)) => Ok(Outcome::Complete(value)),
+            Ok(Ok((value, host_auto))) => Ok(Outcome::Complete { value, host_auto }),
             Ok(Err(error)) => Err(error),
             Err(mpsc::RecvTimeoutError::Timeout) => Err(SubmitError::Timeout),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(SubmitError::Uncertain),
@@ -89,7 +91,10 @@ fn run<B: Backend>(
 ) {
     let (mut uncertain, mut auto) = match backend.startup_recovery() {
         Ok(enabled) => (false, enabled),
-        Err(_) => (true, false),
+        Err(_) => {
+            backend.auto_state_changed(false);
+            (true, false)
+        },
     };
     let mut next_tick = Instant::now() + period;
     let mut pending = VecDeque::new();
@@ -97,36 +102,36 @@ fn run<B: Backend>(
         if stopping.load(Ordering::Acquire) {
             break;
         }
-        if auto && !uncertain && Instant::now() >= next_tick {
-            if pending.is_empty() {
-                // Snapshot the bounded queue; inspect overrides behind earlier status requests.
-                for _ in 0..capacity {
-                    match rx.recv_timeout(Duration::ZERO) {
-                        Ok(message) => pending.push_back(message),
-                        Err(mpsc::RecvTimeoutError::Timeout) => break,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
+        if pending.is_empty() {
+            // Bounded snapshot: a cooling override wins over earlier status polling.
+            for _ in 0..capacity {
+                match rx.recv_timeout(Duration::ZERO) {
+                    Ok(message) => pending.push_back(message),
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
-            let priority = pending.iter().any(|message| {
-                matches!(
-                    message,
-                    Message::Stop
-                        | Message::Request(Request {
-                            operation: Operation::Manual(_)
-                                | Operation::Gear(_)
-                                | Operation::Recover,
-                            ..
-                        })
-                )
-            });
-            if !priority {
-                if backend.auto_tick().is_err() {
-                    uncertain = true;
-                    auto = false;
-                }
-                next_tick = Instant::now() + period;
-                continue;
+        }
+        let control_queued = pending.iter().any(|message| matches!(message,
+            Message::Request(Request { operation: Operation::Manual(_) | Operation::Gear(_, _) | Operation::Recover, .. })
+        ));
+        if auto && !uncertain && Instant::now() >= next_tick && !control_queued
+            && !matches!(pending.front(), Some(Message::Stop)) {
+            if backend.auto_tick().is_err() {
+                uncertain = true;
+                auto = false;
+                backend.auto_state_changed(false);
+            }
+            next_tick = Instant::now() + period;
+            continue;
+        }
+        // Move only status polling aside, never change the order of mutations.
+        if let Some(index) = pending.iter().position(|message| !matches!(message,
+            Message::Request(Request { operation: Operation::Status, .. })
+        )) {
+            for _ in 0..index {
+                let status = pending.pop_front().expect("mutation index is in the queue");
+                pending.push_back(status);
             }
         }
         let message = match pending.pop_front() {
@@ -136,6 +141,8 @@ fn run<B: Backend>(
         match message {
             Ok(Message::Stop) => break,
             Ok(Message::Request(req)) => {
+                // A queued request whose caller has already timed out must not mutate later.
+                if Instant::now() >= req.deadline { continue; }
                 if uncertain && req.operation != Operation::Recover {
                     let _ = req.reply.send(Err(SubmitError::Uncertain));
                     continue;
@@ -145,34 +152,41 @@ fn run<B: Backend>(
                         Ok(value) => {
                             uncertain = false;
                             auto = false;
-                            if req.reply.send(Ok(value)).is_err() {
+                            backend.auto_state_changed(false);
+                            if req.reply.send(Ok((value, auto))).is_err() {
                                 uncertain = true;
                             }
                         }
                         Err(error) => {
                             uncertain = true;
+                            auto = false;
+                            backend.auto_state_changed(false);
                             let _ = req.reply.send(Err(SubmitError::Backend(error)));
                         }
                     }
                     continue;
                 }
                 let op = req.operation;
-                if matches!(op, Operation::Manual(_) | Operation::Gear(_)) {
+                if matches!(op, Operation::Manual(_) | Operation::Gear(_, _)) {
                     auto = false;
+                    backend.auto_state_changed(false);
                 }
-                if op == Operation::Automatic {
-                    auto = true;
-                }
+                let enabling_auto = op == Operation::Automatic;
+                if enabling_auto { auto = true; }
                 match backend.execute(op) {
                     Ok(value) => {
-                        if req.reply.send(Ok(value)).is_err() {
+                        if req.reply.send(Ok((value, auto))).is_err() {
                             uncertain = true;
                             auto = false;
+                            backend.auto_state_changed(false);
+                        } else if enabling_auto {
+                            backend.auto_state_changed(true);
                         }
                     }
                     Err(error) => {
                         uncertain = true;
                         auto = false;
+                        backend.auto_state_changed(false);
                         let _ = req.reply.send(Err(SubmitError::Backend(error)));
                     }
                 }
@@ -181,6 +195,7 @@ fn run<B: Backend>(
                 if !uncertain && auto && backend.auto_tick().is_err() {
                     uncertain = true;
                     auto = false;
+                    backend.auto_state_changed(false);
                 }
                 next_tick = Instant::now() + period;
             }
@@ -206,6 +221,7 @@ mod tests {
         )>,
         fail_recovery: Arc<AtomicUsize>,
         startup_auto: bool,
+        startup_failure: bool,
     }
     impl Fake {
         fn new() -> Self {
@@ -214,6 +230,7 @@ mod tests {
                 gate: None,
                 fail_recovery: Arc::new(AtomicUsize::new(0)),
                 startup_auto: false,
+                startup_failure: false,
             }
         }
         fn events(&self) -> Vec<String> {
@@ -226,8 +243,10 @@ mod tests {
     impl Backend for Fake {
         fn startup_recovery(&mut self) -> Result<bool, String> {
             self.push("startup".into());
+            if self.startup_failure { return Err("startup readback failed".into()); }
             Ok(self.startup_auto)
         }
+        fn auto_state_changed(&mut self, enabled: bool) { self.push(format!("persist:{enabled}")); }
         fn execute(&mut self, op: Operation) -> Result<String, String> {
             let name = format!("{op:?}");
             self.push(format!("begin:{name}"));
@@ -402,6 +421,89 @@ mod tests {
         );
     }
     #[test]
+    fn failed_startup_recovery_persists_auto_disabled() {
+        let mut fake = Fake::new();
+        fake.startup_failure = true;
+        let log = fake.clone();
+        let owner = Owner::start(fake, 1, Duration::from_secs(10));
+        assert_eq!(owner.try_submit(Operation::Status, Duration::from_secs(1)), Err(SubmitError::Uncertain));
+        assert_eq!(log.events(), vec!["startup", "persist:false"]);
+    }
+
+    #[test]
+    fn owner_persists_auto_in_the_same_order_as_mutations() {
+        let fake = Fake::new();
+        let owner = Owner::start(fake.clone(), 8, Duration::from_secs(10));
+        submit(&owner, Operation::Automatic).unwrap();
+        submit(&owner, Operation::Manual(1200)).unwrap();
+        let events = fake.events();
+        let auto_done = events.iter().position(|e| e == "end:Automatic").unwrap();
+        let persisted_auto = events.iter().position(|e| e == "persist:true").unwrap();
+        let manual_started = events.iter().position(|e| e == "begin:Manual(1200)").unwrap();
+        let persisted_off = events.iter().position(|e| e == "persist:false").unwrap();
+        assert!(auto_done < persisted_auto && persisted_auto < persisted_off && persisted_off < manual_started, "persist order: {events:?}");
+    }
+
+    #[test]
+    fn prioritizing_control_never_reorders_older_mutations() {
+        let mut fake = Fake::new();
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        fake.gate = Some((started_tx, Arc::new(Mutex::new(release_rx)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false))));
+        let owner = Arc::new(Owner::start(fake.clone(), 8, Duration::from_secs(10)));
+        let first = {
+            let owner = owner.clone();
+            thread::spawn(move || submit(&owner, Operation::Status))
+        };
+        assert!(started_rx.recv_timeout(Duration::from_secs(1)).is_ok());
+        let (auto_tx, auto_rx) = mpsc::sync_channel(1);
+        let (manual_tx, manual_rx) = mpsc::sync_channel(1);
+        for (operation, reply) in [(Operation::Automatic, auto_tx), (Operation::Manual(1200), manual_tx)] {
+            owner.tx.try_send(Message::Request(Request {operation, reply,
+                deadline: Instant::now() + Duration::from_secs(1)})).unwrap();
+        }
+        release_tx.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        auto_rx.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
+        manual_rx.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
+        let events = fake.events();
+        let automatic = events.iter().position(|e| e == "begin:Automatic").unwrap();
+        let manual = events.iter().position(|e| e == "begin:Manual(1200)").unwrap();
+        assert!(automatic < manual, "later manual ran before older automatic: {events:?}");
+        assert!(matches!(submit(&owner, Operation::Status), Ok(Outcome::Complete { host_auto: false, .. })));
+    }
+
+    #[test]
+    fn queued_manual_preempts_status_even_when_auto_tick_is_not_due() {
+        let mut fake = Fake::new();
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        fake.gate = Some((started_tx, Arc::new(Mutex::new(release_rx)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false))));
+        let owner = Arc::new(Owner::start(fake.clone(), 8, Duration::from_secs(10)));
+        let first = {
+            let owner = owner.clone();
+            thread::spawn(move || submit(&owner, Operation::Status))
+        };
+        assert!(started_rx.recv_timeout(Duration::from_secs(1)).is_ok());
+        let (status_tx, status_rx) = mpsc::sync_channel(1);
+        let (manual_tx, manual_rx) = mpsc::sync_channel(1);
+        for (operation, reply) in [(Operation::Status, status_tx), (Operation::Manual(1200), manual_tx)] {
+            owner.tx.try_send(Message::Request(Request {operation, reply,
+                deadline: Instant::now() + Duration::from_secs(1)})).unwrap();
+        }
+        release_tx.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        status_rx.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
+        manual_rx.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
+        let events = fake.events();
+        let manual = events.iter().position(|e| e == "begin:Manual(1200)").unwrap();
+        let second_status = events.iter().rposition(|e| e == "begin:Status").unwrap();
+        assert!(manual < second_status, "control queued behind polling: {events:?}");
+    }
+
+    #[test]
     fn queued_status_ahead_of_manual_still_defers_overdue_auto_tick() {
         let mut fake = Fake::new();
         let (started_tx, started_rx) = mpsc::sync_channel(1);
@@ -426,6 +528,7 @@ mod tests {
             .try_send(Message::Request(Request {
                 operation: Operation::Status,
                 reply: status_tx,
+                deadline: Instant::now() + Duration::from_secs(1),
             }))
             .unwrap();
         owner
@@ -433,6 +536,7 @@ mod tests {
             .try_send(Message::Request(Request {
                 operation: Operation::Manual(1200),
                 reply: manual_tx,
+                deadline: Instant::now() + Duration::from_secs(1),
             }))
             .unwrap();
         release_tx.send(()).unwrap();
@@ -451,6 +555,10 @@ mod tests {
             .iter()
             .position(|e| e == "begin:Manual(1200)")
             .unwrap();
+        let second_status = events.iter().enumerate()
+            .find(|(index, event)| *index > first_status_end && *event == "begin:Status")
+            .map(|(index, _)| index).unwrap();
+        assert!(manual_begin < second_status, "cooling override waited behind queued status: {events:?}");
         assert!(
             !events[first_status_end + 1..manual_begin]
                 .iter()
@@ -477,6 +585,7 @@ mod tests {
             .try_send(Message::Request(Request {
                 operation: Operation::Status,
                 reply: reply_tx,
+                deadline: Instant::now() + Duration::from_secs(1),
             }))
             .unwrap();
         assert!(started_rx.recv_timeout(Duration::from_secs(1)).is_ok());
@@ -486,6 +595,7 @@ mod tests {
             .try_send(Message::Request(Request {
                 operation: Operation::Status,
                 reply: queued_tx,
+                deadline: Instant::now() + Duration::from_secs(1),
             }))
             .unwrap();
         thread::sleep(Duration::from_millis(15));
@@ -502,6 +612,29 @@ mod tests {
             "orphaned Auto tick: {:?}",
             fake.events()
         );
+    }
+
+    #[test]
+    fn expired_queued_rgb_is_never_executed_or_replayed() {
+        let mut fake = Fake::new();
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        fake.gate = Some((
+            started_tx,
+            Arc::new(Mutex::new(release_rx)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ));
+        let owner = Arc::new(Owner::start(fake.clone(), 8, Duration::from_secs(10)));
+        let status = {
+            let owner = owner.clone();
+            thread::spawn(move || submit(&owner, Operation::Status))
+        };
+        assert!(started_rx.recv_timeout(Duration::from_secs(1)).is_ok());
+        assert_eq!(owner.try_submit(Operation::Rgb(false), Duration::from_millis(5)), Err(SubmitError::Timeout));
+        release_tx.send(()).unwrap();
+        status.join().unwrap().unwrap();
+        submit(&owner, Operation::Status).unwrap();
+        assert!(!fake.events().iter().any(|event| event == "begin:Rgb(false)"));
     }
 
     #[test]

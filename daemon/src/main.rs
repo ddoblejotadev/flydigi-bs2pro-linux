@@ -1,9 +1,7 @@
 //! Owned Flydigi BS2 Pro daemon boundary.
 //!
-//! This first slice owns the process and Unix-socket lifecycle only. Hardware
-//! discovery and HID/Bluetooth transport are deliberately not faked here; the
-//! daemon fails closed with an explicit disconnected status until D3 supplies
-//! an evidence-backed device backend.
+//! One operation owner serializes startup recovery, IPC hardware requests,
+//! and host Auto ticks. Socket handlers never open a device themselves.
 //!
 //! **Wake sequence**: The device requires a `SetStandby(Off)` command followed
 //! by a brief pause before it begins emitting spontaneous status reports.
@@ -18,18 +16,17 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
 use flydigi_bs2pro_linux_daemon::command::Gear;
-use flydigi_bs2pro_linux_daemon::session::{execute_set_gear, execute_set_manual, execute_set_rgb_power, wake_and_status};
+use flydigi_bs2pro_linux_daemon::control::{self, ControllerState, Decision};
+use flydigi_bs2pro_linux_daemon::operations::{Backend, Operation, Outcome, Owner, SubmitError};
+use flydigi_bs2pro_linux_daemon::session::{execute_set_gear, execute_set_manual, execute_set_rgb_power, wake_and_status, StatusResponse};
 
 const SOCKET_NAME: &str = "flydigi-bs2pro-linux.sock";
-static AUTO_RUNNING: AtomicBool = AtomicBool::new(false);
-static AUTO_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn auto_state_path() -> PathBuf {
     let base = env::var_os("XDG_CONFIG_HOME")
@@ -56,44 +53,126 @@ fn persisted_auto() -> bool {
     fs::read(auto_state_path()).map(|bytes| bytes == b"true").unwrap_or(false)
 }
 
-fn recover_cooling_state(auto_enabled: bool) {
-    if auto_enabled {
-        start_auto();
-        return;
+struct HardwareBackend {
+    resume_auto: bool,
+    controller: ControllerState,
+}
+
+fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
+    status.connected && status.fixed_gear && status.smart_mode == Some(false)
+        && status.target_rpm == Some(rpm) && status.current_rpm.unwrap_or(0) > 0
+}
+
+impl HardwareBackend {
+    fn new(resume_auto: bool) -> Self {
+        Self { resume_auto, controller: ControllerState::default() }
     }
-    let status = wake_and_status();
-    if status.connected && status.smart_mode == Some(true) {
-        match execute_set_gear(Gear::Standard, 2400) {
-            Ok(_) => eprintln!("recovered firmware realtime state to Standard gear"),
-            Err(error) => eprintln!("failed to recover firmware realtime state: {error}"),
+
+    // This confirms the observed state, not absence of firmware transients.
+    fn recover_standard(&mut self) -> Result<StatusResponse, String> {
+        let before = wake_and_status();
+        if !before.connected { return Err("device not connected for cooling recovery".into()); }
+        let limit = before.supply_max_rpm.ok_or("supply is undecided")?;
+        let rpm = limit.min(2400);
+        if rpm < 500 { return Err("supply limit is below safe cooling range".into()); }
+        let after = execute_set_gear(Gear::Standard, rpm)?;
+        if !cooling_recovery_confirmed(&after, rpm) {
+            return Err("cooling recovery not confirmed by nonzero RPM and fixed-gear readback".into());
         }
+        self.controller = ControllerState::default();
+        Ok(after)
     }
 }
 
-fn start_auto() {
-    if AUTO_RUNNING.swap(true, Ordering::SeqCst) {
-        return;
+impl Backend for HardwareBackend {
+    fn auto_state_changed(&mut self, enabled: bool) { persist_auto(enabled); }
+
+    fn startup_recovery(&mut self) -> Result<bool, String> {
+        let status = wake_and_status();
+        if !status.connected { return Ok(self.resume_auto); }
+        if status.target_rpm.unwrap_or(0) == 0 || status.current_rpm.unwrap_or(0) == 0
+            || (status.smart_mode == Some(true) && !self.resume_auto) {
+            self.recover_standard()?;
+        }
+        Ok(self.resume_auto)
     }
-    let handle = thread::spawn(|| {
-        let mut state = flydigi_bs2pro_linux_daemon::control::ControllerState::default();
-        while AUTO_RUNNING.load(Ordering::SeqCst) {
-            let policy = flydigi_bs2pro_linux_daemon::curve::load_active();
-            let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
-            let temperature = flydigi_bs2pro_linux_daemon::sensors::primary_temperature(&readings);
-            let supply = wake_and_status().supply_max_rpm.unwrap_or(4000);
-            if let flydigi_bs2pro_linux_daemon::control::Decision::Set(rpm) = flydigi_bs2pro_linux_daemon::control::decide(&mut state, &policy, temperature, supply) {
-                if let Err(error) = execute_set_manual(rpm) { eprintln!("auto control: {error}"); }
+
+    fn execute(&mut self, operation: Operation) -> Result<String, String> {
+        let status = match operation {
+            Operation::Status => wake_and_status(),
+            Operation::Gear(index, rpm) => {
+                let gear = match index { 0 => Gear::Quiet, 1 => Gear::Standard,
+                    2 => Gear::Strong, 3 => Gear::Overclock, _ => return Err("invalid gear".into()) };
+                execute_set_gear(gear, rpm)?
             }
-            thread::sleep(Duration::from_secs(1));
+            Operation::Manual(rpm) => execute_set_manual(rpm)?,
+            Operation::Automatic => wake_and_status(),
+            Operation::Rgb(enabled) => {
+                let before = wake_and_status();
+                if !before.connected || before.target_rpm.unwrap_or(0) == 0 || before.current_rpm.unwrap_or(0) == 0 {
+                    return Err("cooling state must be confirmed before RGB mutation".into());
+                }
+                let after = execute_set_rgb_power(enabled)?;
+                if !after.connected || after.target_rpm.unwrap_or(0) == 0 || after.current_rpm.unwrap_or(0) == 0 {
+                    return Err("RGB readback confirmed but cooling target is not safe".into());
+                }
+                after
+            }
+            Operation::Recover => return Err("recovery must use the actor-owned route".into()),
+        };
+        serde_json::to_string(&status).map_err(|error| error.to_string())
+    }
+
+    fn recover(&mut self) -> Result<String, String> {
+        let status = self.recover_standard()?;
+        serde_json::to_string(&status).map_err(|error| error.to_string())
+    }
+
+    fn auto_tick(&mut self) -> Result<(), String> {
+        let policy = flydigi_bs2pro_linux_daemon::curve::load_active();
+        let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
+        let temperature = flydigi_bs2pro_linux_daemon::sensors::primary_temperature(&readings);
+        let status = wake_and_status();
+        if !status.connected { return Ok(()); }
+        let status = if status.target_rpm.unwrap_or(0) == 0 || status.current_rpm.unwrap_or(0) == 0 {
+            self.recover_standard()?
+        } else { status };
+        let supply = status.supply_max_rpm.unwrap_or(4000);
+        if let Decision::Set(rpm) = control::decide(&mut self.controller, &policy, temperature, supply) {
+            let after = execute_set_manual(rpm)?;
+            if after.target_rpm != Some(rpm) || after.current_rpm.unwrap_or(0) == 0 {
+                return Err("Auto cooling target not confirmed".into());
+            }
         }
-    });
-    *AUTO_THREAD.lock().expect("auto thread mutex poisoned") = Some(handle);
+        Ok(())
+    }
 }
 
-fn stop_auto() {
-    AUTO_RUNNING.store(false, Ordering::SeqCst);
-    if let Some(handle) = AUTO_THREAD.lock().expect("auto thread mutex poisoned").take() {
-        let _ = handle.join();
+fn decode_operation(result: Result<Outcome, SubmitError>) -> Result<(serde_json::Value, bool), String> {
+    match result {
+        Ok(Outcome::Complete { value, host_auto }) => serde_json::from_str(&value)
+            .map(|status| (status, host_auto)).map_err(|error| error.to_string()),
+        Err(SubmitError::Backend(error)) => Err(error),
+        Err(SubmitError::Timeout | SubmitError::Uncertain) =>
+            Err("operation outcome unknown; cooling recovery required before another command".into()),
+        Err(SubmitError::Full) => Err("hardware owner queue is full".into()),
+        Err(SubmitError::Closed) => Err("hardware owner is unavailable".into()),
+    }
+}
+
+fn submit_operation(owner: &Owner, operation: Operation) -> Result<(serde_json::Value, bool), String> {
+    decode_operation(owner.try_submit(operation, OPERATION_TIMEOUT))
+}
+
+fn submit_status(owner: &Owner) -> Result<(serde_json::Value, bool), String> {
+    let first = owner.try_submit(Operation::Status, OPERATION_TIMEOUT);
+    if matches!(first, Err(SubmitError::Uncertain)) {
+        // The owner has finished the uncertain operation. Only its verified
+        // recovery may open the gate; never replay the earlier mutation.
+        submit_operation(owner, Operation::Recover)?;
+        submit_operation(owner, Operation::Status)
+    } else {
+        decode_operation(first)
     }
 }
 
@@ -146,7 +225,7 @@ fn write_json<T: serde::Serialize>(stream: &mut UnixStream, value: &T) -> Result
     Ok(())
 }
 
-fn handle_connection(mut stream: UnixStream) -> Result<(), DaemonError> {
+fn handle_connection(mut stream: UnixStream, owner: Arc<Owner>) -> Result<(), DaemonError> {
     // Keep command and subscription connections alive: the GUI sends multiple
     // newline-delimited requests over each Unix socket.
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -170,30 +249,30 @@ fn handle_connection(mut stream: UnixStream) -> Result<(), DaemonError> {
 
     match request_name {
         Some("set_automatic") => {
-            persist_auto(true);
-            start_auto();
-            write_json(&mut stream, &serde_json::json!({"reply":"ok","readback_confirmed":true,"smart_mode":true,"host_auto":true,"policy_source":"community-thrm-provisional"}))?;
+            match submit_operation(&owner, Operation::Automatic) {
+                Ok(_) => {
+                    write_json(&mut stream, &serde_json::json!({"reply":"ok","readback_confirmed":true,"smart_mode":true,"host_auto":true,"policy_source":"community-thrm-provisional"}))?;
+                }
+                Err(message) => write_json(&mut stream, &serde_json::json!({"reply":"error","message":message}))?,
+            }
         }
         Some("set_manual") => {
-            stop_auto();
-            persist_auto(false);
             let Some(rpm) = request.get("rpm").and_then(serde_json::Value::as_u64).and_then(|value| u16::try_from(value).ok()) else {
                 write_json(&mut stream, &serde_json::json!({"reply": "error", "message": "rpm must be an integer"}))?;
                 return Ok(());
             };
-            match execute_set_manual(rpm) {
-                Ok(status) => write_json(&mut stream, &serde_json::json!({"reply": "ok", "readback_confirmed": true, "status": status}))?,
+            let result = owner.try_submit(Operation::Manual(rpm), OPERATION_TIMEOUT);
+            match decode_operation(result) {
+                Ok((status, _)) => write_json(&mut stream, &serde_json::json!({"reply": "ok", "readback_confirmed": true, "status": status}))?,
                 Err(message) => write_json(&mut stream, &serde_json::json!({"reply": "error", "message": message}))?,
             }
         }
         Some("set_gear") => {
-            stop_auto();
-            persist_auto(false);
             let gear = match request.get("gear").and_then(serde_json::Value::as_str) {
-                Some("quiet") => Gear::Quiet,
-                Some("standard") => Gear::Standard,
-                Some("strong") => Gear::Strong,
-                Some("overclock") => Gear::Overclock,
+                Some("quiet") => 0,
+                Some("standard") => 1,
+                Some("strong") => 2,
+                Some("overclock") => 3,
                 _ => {
                     write_json(&mut stream, &serde_json::json!({"reply": "error", "message": "gear must be quiet, standard, strong, or overclock"}))?;
                     return Ok(());
@@ -203,8 +282,9 @@ fn handle_connection(mut stream: UnixStream) -> Result<(), DaemonError> {
                 write_json(&mut stream, &serde_json::json!({"reply": "error", "message": "rpm must be an integer"}))?;
                 return Ok(());
             };
-            match execute_set_gear(gear, rpm) {
-                Ok(status) => write_json(&mut stream, &serde_json::json!({
+            let result = owner.try_submit(Operation::Gear(gear, rpm), OPERATION_TIMEOUT);
+            match decode_operation(result) {
+                Ok((status, _)) => write_json(&mut stream, &serde_json::json!({
                     "reply": "ok",
                     "readback_confirmed": true,
                     "status": status,
@@ -213,30 +293,31 @@ fn handle_connection(mut stream: UnixStream) -> Result<(), DaemonError> {
             }
         }
         Some("status") | Some("subscribe") => {
-            let status = wake_and_status();
-            let json_status = serde_json::json!({
-                "reply": status.reply,
-                "model": status.model,
-                "connected": status.connected,
-                "current_rpm": status.current_rpm,
-                "target_rpm": status.target_rpm,
-                "smart_mode": AUTO_RUNNING.load(Ordering::SeqCst) || status.smart_mode.unwrap_or(false),
-                "host_auto": AUTO_RUNNING.load(Ordering::SeqCst),
-                "fixed_gear": status.fixed_gear && !AUTO_RUNNING.load(Ordering::SeqCst),
-                "manual": status.manual.unwrap_or(false) && !AUTO_RUNNING.load(Ordering::SeqCst),
-                "manual_rpm": status.manual_rpm,
-                "supply": status.supply,
-                "supply_max_rpm": status.supply_max_rpm,
-                "transport": status.transport.map(|t| match t {
-                    flydigi_bs2pro_linux_daemon::device::Transport::Usb => "cable",
-                    flydigi_bs2pro_linux_daemon::device::Transport::Bluetooth => "bluetooth",
-                }),
-                "lighting": status.lighting,
-                "strip_on": status.strip_on,
-                "revision": status.revision,
-                "demands": status.demands,
-            });
-            write_json(&mut stream, &json_status)?;
+            match submit_status(&owner) {
+                Ok((status, host_auto)) => {
+                    let json_status = serde_json::json!({
+                        "reply": status["reply"],
+                        "model": status["model"],
+                        "connected": status["connected"],
+                        "current_rpm": status["current_rpm"],
+                        "target_rpm": status["target_rpm"],
+                        "smart_mode": host_auto || status["smart_mode"].as_bool().unwrap_or(false),
+                        "host_auto": host_auto,
+                        "fixed_gear": status["fixed_gear"].as_bool().unwrap_or(false) && !host_auto,
+                        "manual": status["manual"].as_bool().unwrap_or(false) && !host_auto,
+                        "manual_rpm": status["manual_rpm"],
+                        "supply": status["supply"],
+                        "supply_max_rpm": status["supply_max_rpm"],
+                        "transport": status["transport"],
+                        "lighting": status["lighting"],
+                        "strip_on": status["strip_on"],
+                        "revision": status["revision"],
+                        "demands": status["demands"],
+                    });
+                    write_json(&mut stream, &json_status)?;
+                }
+                Err(message) => write_json(&mut stream, &serde_json::json!({"reply":"error","message":message}))?,
+            }
         }
         Some("sensors") => {
             let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
@@ -246,8 +327,14 @@ fn handle_connection(mut stream: UnixStream) -> Result<(), DaemonError> {
             }))?;
         }
         Some("gears") => {
-            let status = wake_and_status();
-            let max_rpm = status.supply_max_rpm.unwrap_or(0);
+            let status = match submit_status(&owner) {
+                Ok((status, _)) => status,
+                Err(message) => {
+                    write_json(&mut stream, &serde_json::json!({"reply":"error","message":message}))?;
+                    continue;
+                }
+            };
+            let max_rpm = status["supply_max_rpm"].as_u64().unwrap_or(0) as u16;
             let gears = [
                 ("quiet", [1300u16, 1700, 1900]),
                 ("standard", [2100u16, 2400, 2700]),
@@ -277,8 +364,8 @@ fn handle_connection(mut stream: UnixStream) -> Result<(), DaemonError> {
                     write_json(&mut stream, &serde_json::json!({"reply":"error","message":"lighting mode must be off, static, or effect"}))?;
                     return Ok(());
                 };
-                match execute_set_rgb_power(enabled) {
-                    Ok(status) => write_json(&mut stream, &serde_json::json!({"reply":"ok","readback_confirmed":true,"status":status}))?,
+                match submit_operation(&owner, Operation::Rgb(enabled)) {
+                    Ok((status, _)) => write_json(&mut stream, &serde_json::json!({"reply":"ok","readback_confirmed":true,"status":status}))?,
                     Err(message) => write_json(&mut stream, &serde_json::json!({"reply":"error","message":message}))?,
                 }
             }
@@ -376,13 +463,14 @@ fn run() -> Result<(), DaemonError> {
     }
     fs::set_permissions(&path, fs::Permissions::from_mode(0o660))?;
     eprintln!("flydigi-bs2pro-linux-daemon listening on {}", path.display());
-    recover_cooling_state(persisted_auto());
+    let owner = Arc::new(Owner::start(HardwareBackend::new(persisted_auto()), 16, Duration::from_secs(1)));
 
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                let owner = owner.clone();
                 std::thread::spawn(move || {
-                    if let Err(error) = handle_connection(stream) {
+                    if let Err(error) = handle_connection(stream, owner) {
                         eprintln!("connection error: {error}");
                     }
                 });
@@ -402,9 +490,139 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{bind_listener, default_socket_in, DaemonError};
+    use super::{bind_listener, cooling_recovery_confirmed, default_socket_in, handle_connection, Backend, DaemonError, Operation, Owner};
+    use flydigi_bs2pro_linux_daemon::session::StatusResponse;
     use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
+    use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    struct FakeBackend {
+        events: Arc<Mutex<Vec<Operation>>>,
+        fail_status_once: Arc<AtomicBool>,
+    }
+    impl FakeBackend {
+        fn new(events: Arc<Mutex<Vec<Operation>>>) -> Self {
+            Self { events, fail_status_once: Arc::new(AtomicBool::new(false)) }
+        }
+    }
+    impl Backend for FakeBackend {
+        fn startup_recovery(&mut self) -> Result<bool, String> { Ok(false) }
+        fn execute(&mut self, operation: Operation) -> Result<String, String> {
+            self.events.lock().unwrap().push(operation.clone());
+            if operation == Operation::Status && self.fail_status_once.swap(false, Ordering::SeqCst) {
+                return Err("injected status failure".into());
+            }
+            Ok(serde_json::json!({
+                "reply":"status", "model":"BS2 Pro", "connected":true,
+                "current_rpm":2400, "target_rpm":2400, "smart_mode":false,
+                "fixed_gear":true, "manual":false, "manual_rpm":null,
+                "supply":"full", "supply_max_rpm":4000,
+                "transport":"cable", "lighting":null, "strip_on":true,
+                "revision":0, "demands":[]
+            }).to_string())
+        }
+        fn recover(&mut self) -> Result<String, String> {
+            self.events.lock().unwrap().push(Operation::Recover);
+            self.execute(Operation::Status)
+        }
+        fn auto_tick(&mut self) -> Result<(), String> { Ok(()) }
+    }
+    fn ipc(owner: Arc<Owner>, request: &str) -> serde_json::Value {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let handler = std::thread::spawn(move || handle_connection(server, owner));
+        client.write_all(request.as_bytes()).unwrap();
+        client.write_all(b"\n").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let mut response = String::new();
+        BufReader::new(client).read_line(&mut response).unwrap();
+        handler.join().unwrap().unwrap();
+        serde_json::from_str(&response).unwrap()
+    }
+
+    #[test]
+    fn status_gears_and_rgb_use_the_owner_without_changing_ipc_shapes() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let owner = Arc::new(Owner::start(FakeBackend::new(events.clone()), 8, Duration::from_secs(10)));
+        let status = ipc(owner.clone(), r#"{"request":"status"}"#);
+        assert_eq!(status["reply"], "status");
+        assert_eq!(status["host_auto"], false);
+        assert_eq!(status["current_rpm"], 2400);
+        assert_eq!(status["transport"], "cable");
+        let gears = ipc(owner.clone(), r#"{"request":"gears"}"#);
+        assert_eq!(gears["reply"], "gears");
+        assert_eq!(gears["gears"][1]["rpm"], 2700);
+        let rgb = ipc(owner, r#"{"request":"set_lighting","lighting":{"mode":{"mode":"static"}}}"#);
+        assert_eq!(rgb["reply"], "ok");
+        assert_eq!(rgb["readback_confirmed"], true);
+        assert_eq!(rgb["status"]["strip_on"], true);
+        assert_eq!(*events.lock().unwrap(), [Operation::Status, Operation::Status, Operation::Rgb(true)]);
+    }
+
+    #[test]
+    fn automatic_manual_and_gear_change_actor_state_in_ipc_order() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let owner = Arc::new(Owner::start(FakeBackend::new(events.clone()), 8, Duration::from_secs(10)));
+        let automatic = ipc(owner.clone(), r#"{"request":"set_automatic"}"#);
+        assert_eq!(automatic["reply"], "ok");
+        assert_eq!(automatic["host_auto"], true);
+        assert_eq!(ipc(owner.clone(), r#"{"request":"status"}"#)["host_auto"], true);
+        assert_eq!(ipc(owner.clone(), r#"{"request":"set_manual","rpm":2400}"#)["reply"], "ok");
+        assert_eq!(ipc(owner.clone(), r#"{"request":"subscribe"}"#)["host_auto"], false);
+        assert_eq!(ipc(owner.clone(), r#"{"request":"set_gear","gear":"standard","rpm":2400}"#)["reply"], "ok");
+        assert_eq!(*events.lock().unwrap(), [
+            Operation::Automatic, Operation::Status, Operation::Manual(2400),
+            Operation::Status, Operation::Gear(1, 2400),
+        ]);
+    }
+
+    #[test]
+    fn rejected_manual_and_gear_requests_do_not_reach_hardware_owner() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let owner = Arc::new(Owner::start(FakeBackend::new(events.clone()), 8, Duration::from_secs(10)));
+        let invalid_manual = ipc(owner.clone(), r#"{"request":"set_manual","rpm":"fast"}"#);
+        assert_eq!(invalid_manual, serde_json::json!({"reply":"error","message":"rpm must be an integer"}));
+        let invalid_gear = ipc(owner, r#"{"request":"set_gear","gear":"turbo","rpm":2400}"#);
+        assert_eq!(invalid_gear, serde_json::json!({"reply":"error","message":"gear must be quiet, standard, strong, or overclock"}));
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn recovery_rejects_zero_rpm_or_unconfirmed_mode() {
+        let mut status = StatusResponse::disconnected();
+        status.connected = true;
+        status.fixed_gear = true;
+        status.smart_mode = Some(false);
+        status.target_rpm = Some(2400);
+        status.current_rpm = Some(2400);
+        assert!(cooling_recovery_confirmed(&status, 2400));
+        status.current_rpm = Some(0);
+        assert!(!cooling_recovery_confirmed(&status, 2400));
+        status.current_rpm = Some(2400);
+        status.target_rpm = Some(0);
+        assert!(!cooling_recovery_confirmed(&status, 2400));
+        status.target_rpm = Some(2400);
+        status.smart_mode = Some(true);
+        assert!(!cooling_recovery_confirmed(&status, 2400));
+    }
+
+    #[test]
+    fn status_after_uncertain_operation_uses_owner_recovery_once() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let fake = FakeBackend::new(events.clone());
+        fake.fail_status_once.store(true, Ordering::SeqCst);
+        let owner = Arc::new(Owner::start(fake, 8, Duration::from_secs(10)));
+        let first = ipc(owner.clone(), r#"{"request":"status"}"#);
+        assert_eq!(first, serde_json::json!({"reply":"error","message":"injected status failure"}));
+        let recovered = ipc(owner, r#"{"request":"status"}"#);
+        assert_eq!(recovered["reply"], "status");
+        assert_eq!(recovered["host_auto"], false);
+        assert_eq!(*events.lock().unwrap(), [Operation::Status, Operation::Recover, Operation::Status, Operation::Status]);
+    }
 
     #[test]
     fn a_live_socket_is_never_stolen() {

@@ -143,9 +143,8 @@ The installed executable is `flydigi-bs2pro-linux`; the daemon is built and inst
 
 ### Lighting
 
-- Verified side-strip ON/OFF control with daemon ACK and `0x45` readback.
-- Accessible Strip on/off switch with mouse and keyboard support.
-- Brightness, custom colors, presets, and animated effects remain disabled until BS2 Pro-specific frames and pattern readback are verified.
+- Side-strip ON/OFF has daemon ACK and `0x45` power readback, but a USB hardware test showed it can change the cooling mode and temporarily drop target RPM to zero. **Do not use the lighting switch until this coupling is fixed and retested.**
+- Brightness, custom colors, presets, and animated effects are not offered: BS2 Pro-specific frames and pattern readback have not been verified.
 - The official Windows lighting data model was analyzed for future work, but it is not treated as proof of Linux HID-frame compatibility.
 
 ### Resident desktop behavior
@@ -214,7 +213,7 @@ flydigi-bs2pro-linux --socket /path/to/daemon.sock
 
 ### A control appears inactive
 
-The UI waits for daemon readback. A request written to the socket is not treated as confirmation; wait for the next status response and inspect the daemon log.
+The UI waits for daemon readback. A request written to the socket is not treated as confirmation; wait for the next status response and inspect the daemon log. If the daemon reports `operation outcome unknown; cooling recovery required before another command`, do **not** repeat the timed-out mutation. A later status request attempts owner-serialized recovery; if it fails, stop using the controls and inspect the daemon log. This recovery does not prove the firmware avoided a transient zero-RPM state.
 
 ### Report a problem
 
