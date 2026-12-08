@@ -222,6 +222,8 @@ mod tests {
         fail_recovery: Arc<AtomicUsize>,
         startup_auto: bool,
         startup_failure: bool,
+        fail_tick: bool,
+        tick_signal: Option<SyncSender<()>>,
     }
     impl Fake {
         fn new() -> Self {
@@ -231,6 +233,8 @@ mod tests {
                 fail_recovery: Arc::new(AtomicUsize::new(0)),
                 startup_auto: false,
                 startup_failure: false,
+                fail_tick: false,
+                tick_signal: None,
             }
         }
         fn events(&self) -> Vec<String> {
@@ -284,7 +288,8 @@ mod tests {
         }
         fn auto_tick(&mut self) -> Result<(), String> {
             self.push("tick".into());
-            Ok(())
+            if let Some(signal) = &self.tick_signal { let _ = signal.try_send(()); }
+            if self.fail_tick { Err("device disconnected during Auto tick".into()) } else { Ok(()) }
         }
     }
     fn submit(o: &Owner, op: Operation) -> Result<Outcome, SubmitError> {
@@ -428,6 +433,23 @@ mod tests {
         let owner = Owner::start(fake, 1, Duration::from_secs(10));
         assert_eq!(owner.try_submit(Operation::Status, Duration::from_secs(1)), Err(SubmitError::Uncertain));
         assert_eq!(log.events(), vec!["startup", "persist:false"]);
+    }
+
+    #[test]
+    fn failed_auto_tick_disables_and_persists_auto_before_next_request() {
+        let mut fake = Fake::new();
+        fake.fail_tick = true;
+        let (tick_tx, tick_rx) = mpsc::sync_channel(1);
+        fake.tick_signal = Some(tick_tx);
+        let log = fake.clone();
+        let owner = Owner::start(fake, 8, Duration::from_millis(5));
+        submit(&owner, Operation::Automatic).unwrap();
+        tick_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(submit(&owner, Operation::Status), Err(SubmitError::Uncertain));
+        let events = log.events();
+        let tick = events.iter().position(|event| event == "tick").unwrap();
+        let disabled = events.iter().rposition(|event| event == "persist:false").unwrap();
+        assert!(tick < disabled, "Auto was not persisted disabled after a failed tick: {events:?}");
     }
 
     #[test]
