@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (planned 0.1.28)
+
+### Fixed
+
+- Bundle the Qt Wayland platform and integration plugins in the AppImage and prefer native Wayland, retaining X11 as a fallback for non-Wayland sessions.
+- Fill the viewport below the dashboard cards so the CURVES footer stays above the bottom margin; retain scrolling at smaller sizes.
+- Avoid replacing an active daemon socket when launching another AppImage instance; a stale socket is replaced only after a refused connection.
+- Remove disabled lighting selectors, colors, brightness, and effect controls that cannot be confirmed by BS2 Pro readback. The strip-power switch requires a cooling-safety fix before this candidate can be released.
+
+### Limitations
+
+- Added a local-only experimental RGB sender requiring both daemon `--experimental-rgb-effects` and request `experimental:true`. Effect requests use a 10-second timeout and are rejected before sending unless at least 8 seconds remain at owner start. This remains an unverified Linux endpoint hypothesis: firmware may replace saved lighting in flash or transiently drop fan RPM to zero; effect readback is unavailable and ACK is not proof of application. Positive pre/post RPM checks do not prove transient safety. It is not authorization to publish or install.
+
 ## [0.1.27] - 2026-12-06
 
 ### Fixed
