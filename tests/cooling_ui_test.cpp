@@ -220,30 +220,79 @@ private slots:
         QVERIFY(!backend->lightIndicators());
     }
 
-    void lightingModeSelectorsPreserved()
+    void experimentalEffectsRequireCapabilityAndConfirmation()
+    {
+        view->resize(640, 1200);
+        report({{"reply", "status"}, {"connected", true}});
+        QVERIFY(item("rgbEffectSelector"));
+        QVERIFY(!item("rgbEffectSelector")->isEnabled());
+        QVERIFY(!item("rgbEffectSend")->isEnabled());
+        QCOMPARE(requests.size(), 0);
+
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
+        QVERIFY(item("rgbEffectSelector")->isEnabled());
+        QVERIFY(item("rgbEffectSend")->isEnabled());
+        auto *confirmation = view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation"));
+        QVERIFY(confirmation);
+        click("rgbEffectSend");
+        QTRY_VERIFY(confirmation->property("visible").toBool());
+        QVERIFY(requests.isEmpty());
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QTest::qWait(20);
+        QVERIFY(requests.isEmpty());
+
+        click("rgbEffectSend");
+        QTRY_VERIFY(confirmation->property("visible").toBool());
+        report({{"reply", "status"}, {"connected", true}}); // Missing capability revokes the gate.
+        QVERIFY(!backend->experimentalRgbEffects());
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QVERIFY(requests.isEmpty());
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
+
+        click("rgbEffectSend");
+        QTRY_VERIFY(confirmation->property("visible").toBool());
+        auto clickConfirm = [this] {
+            auto *control = qobject_cast<QQuickItem *>(view->findChild<QObject *>(QStringLiteral("rgbEffectConfirm")));
+            QVERIFY(control);
+            const QPoint position = control->mapToScene(QPointF(control->width() / 2, control->height() / 2)).toPoint();
+            QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
+        };
+        report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
+        clickConfirm();
+        QTest::qWait(20);
+        QVERIFY(requests.isEmpty());
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
+        click("rgbEffectSend");
+        QTRY_VERIFY(confirmation->property("visible").toBool());
+        clickConfirm();
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.last(), QByteArray(
+            "{\"experimental\":true,\"lighting\":{\"effect\":\"StaticSingle\",\"mode\":{\"mode\":\"effect\"}},\"request\":\"set_lighting\"}\n"));
+
+        click("rgbEffectSend");
+        QTRY_VERIFY(confirmation->property("visible").toBool());
+        clickConfirm();
+        QTRY_COMPARE(requests.size(), 2);
+        QCOMPARE(requests.last(), requests.first());
+
+        report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
+        QVERIFY(!backend->experimentalRgbEffects());
+        QVERIFY(!item("rgbEffectSend")->isEnabled());
+        QCOMPARE(requests.size(), 2);
+    }
+
+    void unsupportedLightingModesAreHidden()
     {
         view->resize(640, 1200);
         report({{"reply", "status"}, {"connected", true}});
         auto *toggle = item("stripSwitch");
         QVERIFY(toggle);
-
-        auto *off = item("lightMode_off");
-        auto *color = item("lightMode_static");
-        auto *effect = item("lightMode_effect");
-        QVERIFY(off && color && effect);
-        QVERIFY(off->isEnabled());
-        QVERIFY(!color->isEnabled());
-        QVERIFY(!effect->isEnabled());
-
-        requests.clear();
-        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier,
-                          color->mapToScene(QPointF(color->width() / 2, color->height() / 2)).toPoint());
-        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier,
-                          effect->mapToScene(QPointF(effect->width() / 2, effect->height() / 2)).toPoint());
-        QTest::qWait(100);
-        QCOMPARE(requests.size(), 0);
-        QVERIFY(off->property("selected").toBool());
+        QVERIFY(toggle->isEnabled());
+        QVERIFY(!item("lightMode_off"));
+        QVERIFY(!item("lightMode_static"));
+        QVERIFY(!item("lightMode_effect"));
         QVERIFY(!toggle->property("checked").toBool());
+        QCOMPARE(requests.size(), 0);
     }
 
     void lightingSwitchKeyboardAndDisconnect()

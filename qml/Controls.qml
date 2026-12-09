@@ -15,6 +15,35 @@ Rectangle {
 
     implicitHeight: content.implicitHeight + 44
 
+    Dialog {
+        id: rgbConfirmation
+        objectName: "rgbEffectConfirmation"
+        parent: Overlay.overlay
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
+        width: Math.min(420, parent ? parent.width - 24 : 420)
+        height: 210
+        modal: true
+        dim: true
+        title: "Experimental lighting effect"
+        footer: RowLayout {
+            Button { text: "Cancel"; onClicked: rgbConfirmation.close() }
+            Item { Layout.fillWidth: true }
+            Button {
+                objectName: "rgbEffectConfirm"
+                text: "Send once"
+                onClicked: {
+                    rgbConfirmation.close();
+                    backend.sendExperimentalRgbEffect(rgbEffect.currentValue);
+                }
+            }
+        }
+        contentItem: Label {
+            text: "The endpoint is unproven. 0x43 may replace persistent lighting; fan speed may reach 0 RPM. An ACK is not effect readback. Send this effect once?"
+            wrapMode: Text.WordWrap
+        }
+    }
+
     // The editor seeds from the locally saved curve when one exists. Daemon
     // readback still has no verified Custom index, so points are never inferred
     // from firmware state.
@@ -510,51 +539,18 @@ Rectangle {
 
             Item { Layout.fillWidth: true }
 
-            Repeater {
-                model: [
-                    { label: "OFF", value: "off" },
-                    { label: "COLOR", value: "static" },
-                    { label: "EFFECT", value: "effect" }
-                ]
-
-                delegate: Rectangle {
-                    required property var modelData
-
-                    objectName: "lightMode_" + modelData.value
-                    readonly property bool selected: backend.lightMode === modelData.value
-
-                    width: 64
-                    height: 24
-                    radius: 8
-                    color: selected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16) : "transparent"
-                    border.width: 1
-                    border.color: selected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.45) : Theme.line
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: parent.modelData.label
-                        color: parent.selected ? Theme.accent : Theme.muted
-                        font.family: Theme.ui
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 0.8
-                    }
-
-                    enabled: modelData.value === "off"
-                    opacity: enabled ? 1.0 : 0.45
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: if (enabled) backend.setLightMode(parent.modelData.value)
-                    }
-                }
+            Text {
+                text: "STRIP POWER"
+                color: Theme.muted
+                font.family: Theme.ui
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
             }
         }
 
         Text {
             Layout.fillWidth: true
-            text: "Presets, brightness, and custom colors are unavailable while firmware couples lighting to realtime cooling."
+            text: "Strip power is confirmed by daemon status. Experimental effects have no readback; device endpoint and cooling behavior are unverified."
             color: Theme.muted
             font.family: Theme.ui
             font.pixelSize: 12
@@ -568,213 +564,29 @@ Rectangle {
             checked: backend.stripOn
             enabled: backend.connected
             Accessible.name: "Lighting strip"
-            Accessible.description: "Turning on selects the retained static color and brightness."
-            // This selects a daemon lighting mode, not an independent hardware switch.
+            Accessible.description: "Turns the lighting strip on or off with device readback."
             onClicked: backend.setStrip(checked)
             ToolTip.visible: hovered
-            ToolTip.text: "On uses the retained static color and brightness, not the previous effect."
-        }
-
-        // One fixed colour, picked from the eight the product ships with.
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            visible: backend.lightMode === "static"
-            enabled: false
-            opacity: 0.45
-
-            Repeater {
-                model: ["#22D3EE", "#3B82F6", "#8B5CF6", "#EC4899",
-                        "#EF4444", "#F59E0B", "#22C55E", "#F8FAFC"]
-
-                delegate: Rectangle {
-                    required property string modelData
-
-                    readonly property bool selected: backend.lightColor === modelData
-
-                    width: 22
-                    height: 22
-                    radius: 11
-                    color: modelData
-                    border.width: selected ? 2 : 1
-                    border.color: selected ? Theme.text : Qt.rgba(1, 1, 1, 0.16)
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.setLightColor(parent.modelData)
-                    }
-                }
-            }
-
-            Item { Layout.fillWidth: true }
-        }
-
-        // The five presets the firmware keeps in its own buffer: three breath
-        // colours, a gradient and the rainbow.
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            visible: backend.lightMode === "effect"
-            enabled: false
-            opacity: 0.45
-
-            Repeater {
-                model: [
-                    { label: "BREATH G", effect: 1 },
-                    { label: "BREATH A", effect: 2 },
-                    { label: "BREATH R", effect: 3 },
-                    { label: "GRADIENT", effect: 4 },
-                    { label: "RAINBOW", effect: 5 }
-                ]
-
-                delegate: Rectangle {
-                    required property var modelData
-
-                    readonly property bool selected: backend.lightEffect === modelData.effect
-
-                    Layout.fillWidth: true
-                    height: 26
-                    radius: 8
-                    color: selected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16) : Theme.surfaceHi
-                    border.width: 1
-                    border.color: selected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.5) : Theme.line
-
-                    Text {
-                        anchors.centerIn: parent
-                        width: parent.width - 4
-                        text: parent.modelData.label
-                        color: parent.selected ? Theme.accent : Theme.muted
-                        font.family: Theme.ui
-                        font.pixelSize: 10
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 0.4
-                        horizontalAlignment: Text.AlignHCenter
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.setLightEffect(parent.modelData.effect)
-                    }
-                }
-            }
+            ToolTip.text: "Strip power is confirmed by device readback."
         }
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 10
-            visible: backend.lightMode !== "off"
-            enabled: false
-            opacity: 0.45
-
-            Text {
-                text: "BRIGHTNESS"
-                color: Theme.muted
-                font.family: Theme.ui
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
-                font.letterSpacing: 1
-            }
-
-            Slider {
-                id: brightness
-
+            spacing: 8
+            ComboBox {
+                id: rgbEffect
+                objectName: "rgbEffectSelector"
                 Layout.fillWidth: true
-                from: 0
-                to: 100
-                stepSize: 5
-                value: backend.lightBrightness
-
-                Connections {
-                    target: backend
-                    function onChanged() {
-                        if (!brightness.pressed)
-                            brightness.value = backend.lightBrightness;
-                    }
-                }
-
-                onMoved: backend.setLightBrightness(Math.round(value))
-
-                background: Rectangle {
-                    x: 0
-                    y: (parent.height - height) / 2
-                    width: parent.width
-                    height: 5
-                    radius: 2.5
-                    color: Theme.line
-
-                    Rectangle {
-                        width: parent.width * brightness.visualPosition
-                        height: parent.height
-                        radius: 2.5
-                        color: Theme.accent
-                    }
-                }
-
-                handle: Rectangle {
-                    x: brightness.visualPosition * (brightness.width - width)
-                    y: (brightness.height - height) / 2
-                    width: 14
-                    height: 14
-                    radius: 7
-                    color: Theme.text
-                    border.width: 2
-                    border.color: Theme.accent
-                }
+                Accessible.name: "Experimental lighting effect"
+                model: ["StaticSingle", "Breathing", "Wave", "Rainbow", "Flash", "Streaming", "StaticMulti", "Rotation"]
+                enabled: backend.connected && backend.experimentalRgbEffects
             }
-
-            Text {
-                Layout.preferredWidth: 34
-                text: backend.lightBrightness + "%"
-                color: Theme.muted
-                font.family: Theme.mono
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignRight
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-            visible: backend.lightMode === "effect"
-            enabled: false
-            opacity: 0.45
-
-            Text {
-                text: "EFFECT SPEED"
-                color: Theme.muted
-                font.family: Theme.ui
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
-                font.letterSpacing: 1
-            }
-
-            Slider {
-                id: effectSpeed
-                Layout.fillWidth: true
-                from: 10
-                to: 2550
-                stepSize: 10
-                value: backend.lightSpeed
-                onMoved: backend.setLightSpeed(Math.round(value))
-
-                Connections {
-                    target: backend
-                    function onChanged() {
-                        if (!effectSpeed.pressed)
-                            effectSpeed.value = backend.lightSpeed;
-                    }
-                }
-            }
-
-            Text {
-                Layout.preferredWidth: 48
-                text: backend.lightSpeed
-                color: Theme.muted
-                font.family: Theme.mono
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignRight
+            Button {
+                objectName: "rgbEffectSend"
+                text: "Send effect…"
+                Accessible.name: "Send experimental lighting effect"
+                enabled: backend.connected && backend.experimentalRgbEffects
+                onClicked: rgbConfirmation.open()
             }
         }
 

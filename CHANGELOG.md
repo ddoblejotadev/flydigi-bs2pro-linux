@@ -11,7 +11,7 @@
 
 ### Limitations
 
-- Added a local-only experimental RGB sender requiring both daemon `--experimental-rgb-effects` and request `experimental:true`. Effect requests use a 10-second timeout and are rejected before sending unless at least 8 seconds remain at owner start. This remains an unverified Linux endpoint hypothesis: firmware may replace saved lighting in flash or transiently drop fan RPM to zero; effect readback is unavailable and ACK is not proof of application. Positive pre/post RPM checks do not prove transient safety. It is not authorization to publish or install.
+- Added a local-only experimental RGB sender requiring both daemon `--experimental-rgb-effects` and request `experimental:true`. The GUI shows eight recovered effects but disables its selector without the daemon capability and requires a new confirmation for every send; no effect is uploaded by status refresh or selection. Effect requests use a 10-second timeout and are rejected before sending unless at least 8 seconds remain at owner start. This remains an unverified Linux endpoint hypothesis: firmware may replace saved lighting in flash or transiently drop fan RPM to zero; effect readback is unavailable and ACK is not proof of application. Positive pre/post RPM checks do not prove transient safety. It is not authorization to publish or install.
 
 ## [0.1.27] - 2026-12-06
 

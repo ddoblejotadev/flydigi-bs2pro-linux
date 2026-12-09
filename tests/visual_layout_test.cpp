@@ -18,6 +18,31 @@ private slots:
         QStandardPaths::setTestModeEnabled(true);
     }
 
+    void experimentalLightingSelectorIsVisibleButDisabledWithoutCapability()
+    {
+        Backend backend;
+        QObject resident;
+        QQmlApplicationEngine engine;
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.rootContext()->setContextProperty(QStringLiteral("resident"), &resident);
+        engine.loadFromModule(QStringLiteral("FlydigiSpace"), QStringLiteral("Main"));
+
+        QVERIFY2(!engine.rootObjects().isEmpty(), "Main.qml failed to load");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        window->show();
+        QTest::qWait(100);
+        QVERIFY2(window->findChild<QObject *>(QStringLiteral("stripSwitch")),
+                 "verified lighting switch must remain available");
+        auto *selector = window->findChild<QObject *>(QStringLiteral("rgbEffectSelector"));
+        auto *send = window->findChild<QObject *>(QStringLiteral("rgbEffectSend"));
+        QVERIFY(selector);
+        QVERIFY(send);
+        QVERIFY(!selector->property("enabled").toBool());
+        QVERIFY(!send->property("enabled").toBool());
+    }
+
     void dashboardStaysReachableAtSupportedSizes()
     {
         Backend backend;
