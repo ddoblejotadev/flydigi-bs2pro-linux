@@ -1,0 +1,361 @@
+//! Offline-only reproduction of the Windows renderer's RGB byte codec.
+//! This encoder is not a device command and must never be invoked from user/device commands.
+//! The native service's BS2 Pro transport and cooling behavior remain unverified.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgb {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Off,
+    StaticSingle,
+    Breathing,
+    Wave,
+    Rainbow,
+    Flash,
+    Streaming,
+    StaticMulti,
+    Rotation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preset {
+    pub effect: Effect,
+    pub brightness: u8,
+    pub speed: u32,
+    pub led_count: u8,
+    pub colors: Vec<Rgb>,
+}
+
+const BLACK: Rgb = Rgb {
+    red: 0,
+    green: 0,
+    blue: 0,
+};
+fn scaled(color: Rgb, factor: f64) -> Rgb {
+    Rgb {
+        red: ((color.red as f64 * factor).floor() as u16).min(255) as u8,
+        green: ((color.green as f64 * factor).floor() as u16).min(255) as u8,
+        blue: ((color.blue as f64 * factor).floor() as u16).min(255) as u8,
+    }
+}
+fn rainbow(i: usize) -> Rgb {
+    [
+        Rgb {
+            red: 255,
+            green: 0,
+            blue: 0,
+        },
+        Rgb {
+            red: 255,
+            green: 127,
+            blue: 0,
+        },
+        Rgb {
+            red: 255,
+            green: 255,
+            blue: 0,
+        },
+        Rgb {
+            red: 0,
+            green: 255,
+            blue: 0,
+        },
+        Rgb {
+            red: 0,
+            green: 0,
+            blue: 255,
+        },
+        Rgb {
+            red: 75,
+            green: 0,
+            blue: 130,
+        },
+        Rgb {
+            red: 148,
+            green: 0,
+            blue: 211,
+        },
+    ][i % 7]
+}
+fn streaming(i: usize) -> Rgb {
+    [
+        Rgb {
+            red: 0,
+            green: 0,
+            blue: 255,
+        },
+        Rgb {
+            red: 0,
+            green: 127,
+            blue: 127,
+        },
+        Rgb {
+            red: 0,
+            green: 255,
+            blue: 0,
+        },
+        Rgb {
+            red: 127,
+            green: 127,
+            blue: 0,
+        },
+        Rgb {
+            red: 255,
+            green: 0,
+            blue: 0,
+        },
+        Rgb {
+            red: 127,
+            green: 0,
+            blue: 127,
+        },
+    ][i % 6]
+}
+
+/// One renderer `Kt(s,e,t)` result: ten slots for each outer LED index `e`.
+fn kt(p: &Preset, e: usize, t: usize) -> [Rgb; 10] {
+    let first = p.colors.first().copied().unwrap_or(BLACK);
+    std::array::from_fn(|a| match p.effect {
+        Effect::Off => BLACK,
+        Effect::StaticSingle => first,
+        Effect::Breathing if a < t && !p.colors.is_empty() => {
+            let c = p.colors[(a / 2).min(p.colors.len() - 1)];
+            if a % 2 == 0 {
+                c
+            } else {
+                scaled(c, 0.0)
+            }
+        }
+        Effect::Breathing => BLACK,
+        Effect::Wave if a < t => {
+            let u = (a + e) % t;
+            let factor = if (u as f64) < t as f64 / 2.0 {
+                u as f64 / (t as f64 / 2.0)
+            } else {
+                (t as f64 - u as f64) / (t as f64 / 2.0)
+            };
+            scaled(first, factor)
+        }
+        Effect::Wave => BLACK,
+        Effect::Rainbow if a < 7 => rainbow((a + e) % 7),
+        Effect::Rainbow => BLACK,
+        Effect::Flash => {
+            if a % 2 == 0 {
+                first
+            } else {
+                BLACK
+            }
+        }
+        Effect::Streaming if a < 6 => streaming((a + e) % 6),
+        Effect::Streaming => BLACK,
+        Effect::StaticMulti if a == 0 && !p.colors.is_empty() => {
+            let count = p.colors.len().min(3);
+            let i = e % 3;
+            if i < count {
+                p.colors[i]
+            } else {
+                BLACK
+            }
+        }
+        Effect::StaticMulti => BLACK,
+        Effect::Rotation if a < t && p.colors.len() > 1 => p.colors[a % p.colors.len()],
+        Effect::Rotation => first,
+    })
+}
+
+/// Builds the renderer's `[0,2,0,variant,speed/10,brightness,...RGB]` bytes only.
+pub fn encode(p: &Preset) -> Vec<u8> {
+    let mut variant = 0usize;
+    let mut speed = (p.speed / 10).min(255) as u8;
+    match p.effect {
+        Effect::Off => {
+            speed = 0;
+        }
+        Effect::StaticSingle | Effect::StaticMulti => {
+            speed = 0;
+        }
+        Effect::Breathing => {
+            variant = p.colors.len().saturating_mul(2).saturating_sub(1).min(9);
+            speed = speed.max(1);
+        }
+        Effect::Wave => {
+            variant = (p.led_count as usize).saturating_sub(1).min(9);
+            speed = speed.max(1);
+        }
+        Effect::Rainbow => {
+            variant = 6;
+            speed = speed.max(1);
+        }
+        Effect::Flash => {
+            variant = 1;
+            speed = speed.max(1);
+        }
+        Effect::Streaming => {
+            variant = 5;
+            speed = speed.max(1);
+        }
+        Effect::Rotation => {
+            variant = p.colors.len().saturating_sub(1).max(1).min(9);
+            speed = speed.max(1);
+        }
+    }
+    let brightness = p.brightness.min(100);
+    let mut out = vec![0, 2, 0, variant as u8, speed, brightness];
+    for e in 0..p.led_count as usize {
+        for c in kt(p, e, variant + 1) {
+            out.extend_from_slice(&[c.red, c.green, c.blue]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn config(effect: Effect, colors: &[Rgb], led_count: u8) -> Preset {
+        Preset {
+            effect,
+            brightness: 50,
+            speed: 500,
+            led_count,
+            colors: colors.to_vec(),
+        }
+    }
+    #[test]
+    fn effect_families_match_renderer_vectors() {
+        let red = Rgb {
+            red: 255,
+            green: 0,
+            blue: 0,
+        };
+        let blue = Rgb {
+            red: 0,
+            green: 0,
+            blue: 255,
+        };
+        let cases = [
+            (Effect::Off, vec![], 0, vec![0, 2, 0, 0, 0, 50]),
+            (
+                Effect::StaticSingle,
+                vec![red],
+                1,
+                vec![
+                    0, 2, 0, 0, 0, 50, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255,
+                    0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0,
+                ],
+            ),
+            (
+                Effect::Breathing,
+                vec![red],
+                1,
+                vec![
+                    0, 2, 0, 1, 50, 50, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+            (
+                Effect::Wave,
+                vec![red],
+                1,
+                vec![
+                    0, 2, 0, 0, 50, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+            (
+                Effect::Rainbow,
+                vec![],
+                1,
+                vec![
+                    0, 2, 0, 6, 50, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255,
+                    75, 0, 130, 148, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+            (
+                Effect::Flash,
+                vec![red],
+                1,
+                vec![
+                    0, 2, 0, 1, 50, 50, 255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0,
+                    255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0,
+                ],
+            ),
+            (
+                Effect::Streaming,
+                vec![],
+                1,
+                vec![
+                    0, 2, 0, 5, 50, 50, 0, 0, 255, 0, 127, 127, 0, 255, 0, 127, 127, 0, 255, 0, 0,
+                    127, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+            (
+                Effect::StaticMulti,
+                vec![red, blue],
+                2,
+                vec![
+                    0, 2, 0, 0, 0, 50, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+            (
+                Effect::Rotation,
+                vec![red, blue],
+                1,
+                vec![
+                    0, 2, 0, 1, 50, 50, 255, 0, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255,
+                    0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0,
+                ],
+            ),
+        ];
+        for (effect, colors, led_count, expected) in cases {
+            assert_eq!(
+                encode(&config(effect, &colors, led_count)),
+                expected,
+                "{effect:?}"
+            );
+        }
+    }
+    #[test]
+    fn renderer_emits_ten_phase_shifted_slots_per_outer_led() {
+        let p1 = config(Effect::Rainbow, &[], 1);
+        assert_eq!(
+            encode(&p1),
+            vec![
+                0, 2, 0, 6, 50, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
+                0, 130, 148, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
+        let p2 = config(Effect::Rainbow, &[], 2);
+        assert_eq!(
+            encode(&p2),
+            vec![
+                0, 2, 0, 6, 50, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
+                0, 130, 148, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255,
+                0, 0, 0, 255, 75, 0, 130, 148, 0, 211, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
+    }
+    #[test]
+    fn documented_speed_brightness_and_led_boundaries() {
+        let mut p = config(Effect::Rainbow, &[], 0);
+        p.speed = 3000;
+        p.brightness = 255;
+        assert_eq!(encode(&p), vec![0, 2, 0, 6, 255, 100]);
+        p.speed = 0;
+        p.led_count = 1;
+        assert_eq!(
+            encode(&p),
+            vec![
+                0, 2, 0, 6, 1, 100, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
+                0, 130, 148, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
+    }
+}
