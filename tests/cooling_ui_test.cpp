@@ -238,47 +238,40 @@ private slots:
         QTRY_VERIFY(confirmation->property("visible").toBool());
         QVERIFY(requests.isEmpty());
         QTest::keyClick(view.get(), Qt::Key_Escape);
-        QTest::qWait(20);
+        QTRY_VERIFY(!confirmation->property("visible").toBool());
         QVERIFY(requests.isEmpty());
 
         click("rgbEffectSend");
         QTRY_VERIFY(confirmation->property("visible").toBool());
         report({{"reply", "status"}, {"connected", true}}); // Missing capability revokes the gate.
         QVERIFY(!backend->experimentalRgbEffects());
-        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QVERIFY(confirmation->property("visible").toBool());
+        QVERIFY(!item("rgbEffectConfirm")->isEnabled());
+        auto *confirmationText = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
+        QVERIFY(confirmationText);
+        QVERIFY(confirmationText->property("text").toString().contains("Not sent: experimental lighting is unavailable."));
         QVERIFY(requests.isEmpty());
         report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
-
-        click("rgbEffectSend");
-        QTRY_VERIFY(confirmation->property("visible").toBool());
-        auto clickConfirm = [this] {
-            auto *control = qobject_cast<QQuickItem *>(view->findChild<QObject *>(QStringLiteral("rgbEffectConfirm")));
-            QVERIFY(control);
-            const QPoint position = control->mapToScene(QPointF(control->width() / 2, control->height() / 2)).toPoint();
-            QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
-        };
-        report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
-        clickConfirm();
-        QTest::qWait(20);
-        QVERIFY(requests.isEmpty());
-        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
-        click("rgbEffectSend");
-        QTRY_VERIFY(confirmation->property("visible").toBool());
-        clickConfirm();
+        QVERIFY(confirmation->property("visible").toBool());
+        QVERIFY(item("rgbEffectConfirm")->isEnabled());
+        QVERIFY(requests.isEmpty()); // Restoring capability never auto-sends.
+        auto *confirmButton = qobject_cast<QQuickItem *>(
+            view->findChild<QObject *>(QStringLiteral("rgbEffectConfirm")));
+        QVERIFY(confirmButton);
+        QVERIFY(confirmButton->isEnabled());
+        const auto position = confirmButton->mapToScene(
+            QPointF(confirmButton->width() / 2, confirmButton->height() / 2)).toPoint();
+        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.last(), QByteArray(
             "{\"experimental\":true,\"lighting\":{\"effect\":\"StaticSingle\",\"mode\":{\"mode\":\"effect\"}},\"request\":\"set_lighting\"}\n"));
-
-        click("rgbEffectSend");
-        QTRY_VERIFY(confirmation->property("visible").toBool());
-        clickConfirm();
-        QTRY_COMPARE(requests.size(), 2);
-        QCOMPARE(requests.last(), requests.first());
+        QTRY_VERIFY(!confirmation->property("visible").toBool());
 
         report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
         QVERIFY(!backend->experimentalRgbEffects());
         QVERIFY(!item("rgbEffectSend")->isEnabled());
-        QCOMPARE(requests.size(), 2);
+        QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
+        QCOMPARE(requests.size(), 1);
     }
 
     void unsupportedLightingModesAreHidden()

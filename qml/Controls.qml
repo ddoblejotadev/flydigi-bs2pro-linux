@@ -26,20 +26,33 @@ Rectangle {
         modal: true
         dim: true
         title: "Experimental lighting effect"
+        property string feedback: ""
+        onOpened: feedback = ""
         footer: RowLayout {
             Button { text: "Cancel"; onClicked: rgbConfirmation.close() }
             Item { Layout.fillWidth: true }
             Button {
                 objectName: "rgbEffectConfirm"
                 text: "Send once"
+                enabled: backend.connected && backend.experimentalRgbEffects
                 onClicked: {
-                    rgbConfirmation.close();
-                    backend.sendExperimentalRgbEffect(rgbEffect.currentValue);
+                    if (!backend.connected || !backend.experimentalRgbEffects) {
+                        rgbConfirmation.feedback = "Not sent: experimental lighting is unavailable."
+                        return;
+                    }
+                    if (backend.sendExperimentalRgbEffect(rgbEffect.currentValue))
+                        rgbConfirmation.close();
+                    else
+                        rgbConfirmation.feedback = "Not sent: the effect request was rejected.";
                 }
             }
         }
         contentItem: Label {
-            text: "The endpoint is unproven. 0x43 may replace persistent lighting; fan speed may reach 0 RPM. An ACK is not effect readback. Send this effect once?"
+            text: rgbConfirmation.feedback.length > 0
+                ? rgbConfirmation.feedback
+                : (!backend.connected || !backend.experimentalRgbEffects
+                    ? "Not sent: experimental lighting is unavailable. Send once is disabled. Cancel or press Escape to close."
+                    : "The endpoint is unproven. 0x43 may replace persistent lighting; fan speed may reach 0 RPM. An ACK is not effect readback. Send this effect once?")
             wrapMode: Text.WordWrap
         }
     }
