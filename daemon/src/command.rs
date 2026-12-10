@@ -60,22 +60,29 @@ pub fn encode_get_rgb_power(transport: Transport) -> Report {
 /// This is offline packet planning, not proof of endpoint equivalence.
 pub fn plan_rgb_effect(transport: Transport, data: &[u8]) -> Result<Vec<Report>, RgbPlanError> {
     if data.len() != 186 {
-        return Err(RgbPlanError);
+        return Err(RgbPlanError::WrongBufferLength);
     }
-    let mut reports = vec![encode(transport, 0x41, &[])];
+    if transport != Transport::Usb {
+        return Err(RgbPlanError::UnsupportedTransport);
+    }
+    let mut reports = vec![encode_rgb_usb(0x41, &[])];
     for (chunk, bytes) in data.chunks(10).enumerate() {
         let mut payload = Vec::with_capacity(bytes.len() + 1);
         payload.push(chunk as u8);
         payload.extend_from_slice(bytes);
-        reports.push(encode(transport, 0x47, &payload));
+        reports.push(encode_rgb_usb(0x47, &payload));
     }
-    reports.push(encode(transport, 0x43, &[]));
+    reports.push(encode_rgb_usb(0x43, &[]));
     Ok(reports)
 }
 
 #[derive(Debug, Error, Eq, PartialEq)]
-#[error("RGB effect buffer must be exactly 186 bytes")]
-pub struct RgbPlanError;
+pub enum RgbPlanError {
+    #[error("RGB effect buffer must be exactly 186 bytes")]
+    WrongBufferLength,
+    #[error("experimental RGB effect upload requires USB; Bluetooth framing is unverified")]
+    UnsupportedTransport,
+}
 
 /// Toggle the six-LED side strip. Firmware command 0x46 accepts only 0/1.
 pub fn encode_set_rgb_power(transport: Transport, enabled: bool) -> Vec<Report> {
@@ -128,6 +135,19 @@ pub fn encode_set_gear(
     )])
 }
 
+// The original cooler SDK writes a 32-byte buffer with a zero report slot.
+// Keep this experimental USB encoding separate from proven cooling commands.
+fn encode_rgb_usb(command: u8, payload: &[u8]) -> Report {
+    let mut bytes = vec![0, 0x5a, 0xa5, command, (payload.len() + 2) as u8];
+    bytes.extend_from_slice(payload);
+    let checksum = bytes[3..]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    bytes.push(checksum);
+    bytes.resize(32, 0);
+    Report { bytes }
+}
+
 fn encode(transport: Transport, command: u8, payload: &[u8]) -> Report {
     let length = (payload.len() + 2) as u8;
     let mut frame = vec![0x5a, 0xa5, command, length];
@@ -157,54 +177,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn indexed_rgb_effect_plan_has_nineteen_chunks_for_186_bytes() {
-        let data = vec![0x7a; 186];
-        for transport in [Transport::Usb, Transport::Bluetooth] {
-            let reports = plan_rgb_effect(transport, &data).unwrap();
-            assert_eq!(reports.len(), 21);
-            assert_eq!(reports[0].command(transport), 0x41);
-            assert_eq!(reports.last().unwrap().command(transport), 0x43);
-            let chunks = &reports[1..20];
-            assert!(chunks
-                .iter()
-                .all(|report| report.command(transport) == 0x47));
-            for (i, report) in chunks.iter().enumerate() {
-                assert_eq!(
-                    report.bytes[match transport {
-                        Transport::Usb => 3,
-                        Transport::Bluetooth => 4,
-                    }],
-                    if i == 18 { 9 } else { 13 }
-                );
-                assert_eq!(
-                    report.bytes[match transport {
-                        Transport::Usb => 4,
-                        Transport::Bluetooth => 5,
-                    }],
-                    i as u8
-                );
-            }
-            assert_eq!(
-                chunks[18].bytes[match transport {
-                    Transport::Usb => 3,
-                    Transport::Bluetooth => 4,
-                }],
-                9
-            );
-            assert_eq!(
-                chunks[18].bytes[match transport {
-                    Transport::Usb => 4,
-                    Transport::Bluetooth => 5,
-                }],
-                18
-            );
-            assert_eq!(
-                &chunks[18].bytes[match transport {
-                    Transport::Usb => 5,
-                    Transport::Bluetooth => 6,
-                }..][..6],
-                &[0x7a; 6]
-            );
+    fn rgb_usb_reports_match_original_cooler_sdk_writer_bytes() {
+        let reports = plan_rgb_effect(Transport::Usb, &[0x7a; 186]).unwrap();
+        assert_eq!(reports.len(), 21);
+        let mut prepare = vec![0; 32];
+        prepare[..6].copy_from_slice(&[0, 0x5a, 0xa5, 0x41, 2, 0x43]);
+        assert_eq!(reports[0].bytes, prepare);
+        let mut first = vec![0; 32];
+        first[..6].copy_from_slice(&[0, 0x5a, 0xa5, 0x47, 13, 0]);
+        first[6..16].copy_from_slice(&[0x7a; 10]);
+        first[16] = 0x18;
+        assert_eq!(reports[1].bytes, first);
+        let mut last = vec![0; 32];
+        last[..6].copy_from_slice(&[0, 0x5a, 0xa5, 0x47, 9, 18]);
+        last[6..12].copy_from_slice(&[0x7a; 6]);
+        last[12] = 0x3e;
+        assert_eq!(reports[19].bytes, last);
+        let mut complete = vec![0; 32];
+        complete[..6].copy_from_slice(&[0, 0x5a, 0xa5, 0x43, 2, 0x45]);
+        assert_eq!(reports[20].bytes, complete);
+        assert!(reports[1..20].iter().all(|report| report.bytes[3] == 0x47));
+        for (index, report) in reports[1..20].iter().enumerate() {
+            assert_eq!(report.bytes[5], index as u8);
         }
     }
 
@@ -212,7 +206,11 @@ mod tests {
     fn rgb_effect_plan_rejects_wrong_buffer_length() {
         assert_eq!(
             plan_rgb_effect(Transport::Usb, &[0; 185]),
-            Err(RgbPlanError)
+            Err(RgbPlanError::WrongBufferLength)
+        );
+        assert_eq!(
+            plan_rgb_effect(Transport::Bluetooth, &[0; 186]),
+            Err(RgbPlanError::UnsupportedTransport)
         );
     }
 

@@ -170,6 +170,17 @@ impl Session {
         }
         Ok(())
     }
+
+    /// Experimental USB effect reports place the command after a leading report slot.
+    fn execute_rgb_usb_reports(&mut self, reports: &[Report]) -> io::Result<()> {
+        for report in reports {
+            self.input.write_all(&report.bytes)?;
+            self.input.flush()?;
+            thread::sleep(Duration::from_millis(5));
+            wait_for_ack(&mut self.input, Transport::Usb, report.bytes[3])?;
+        }
+        Ok(())
+    }
 }
 
 /// Shared guarded open for snapshots and command execution. Never accepts an
@@ -335,14 +346,13 @@ pub fn execute_set_gear(gear: crate::command::Gear, rpm: u16) -> Result<StatusRe
 
 struct RgbEffectPlans {
     usb: Vec<Report>,
-    bluetooth: Vec<Report>,
 }
 
 impl RgbEffectPlans {
-    fn for_transport(&self, transport: Transport) -> &[Report] {
+    fn for_transport(&self, transport: Transport) -> Result<&[Report], String> {
         match transport {
-            Transport::Usb => &self.usb,
-            Transport::Bluetooth => &self.bluetooth,
+            Transport::Usb => Ok(&self.usb),
+            Transport::Bluetooth => Err("experimental RGB effect upload requires USB; Bluetooth framing is unverified".into()),
         }
     }
 }
@@ -357,9 +367,7 @@ fn make_rgb_effect_plans(preset: &Preset) -> Result<RgbEffectPlans, String> {
     }
     let usb = crate::command::plan_rgb_effect(Transport::Usb, &buffer)
         .map_err(|error| error.to_string())?;
-    let bluetooth = crate::command::plan_rgb_effect(Transport::Bluetooth, &buffer)
-        .map_err(|error| error.to_string())?;
-    Ok(RgbEffectPlans { usb, bluetooth })
+    Ok(RgbEffectPlans { usb })
 }
 
 fn execute_rgb_effect_with_plans<F>(
@@ -369,8 +377,8 @@ fn execute_rgb_effect_with_plans<F>(
 where
     F: FnOnce(RgbEffectPlans) -> Result<StatusResponse, String>,
 {
-    // Validation and both transport plans are pure and must complete before
-    // discovery or any session operation can wake/write the device.
+    // Validation and the USB plan are pure and complete before discovery;
+    // Bluetooth is rejected before opening or waking a device.
     let plans = make_rgb_effect_plans(&preset)?;
     execute(plans)
 }
@@ -383,7 +391,7 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, String> 
         let device = devices.first().cloned().ok_or_else(|| "no device yet".to_string())?;
         // Reject unsupported models before obtaining a writable endpoint.
         require_bs2pro_model(device.model())?;
-        let reports = plans.for_transport(device.transport());
+        let reports = plans.for_transport(device.transport())?;
         let mut session = Session::open_writable(device).map_err(|error| error.to_string())?;
         session.wake().map_err(|error| error.to_string())?;
         let before = session.status();
@@ -392,7 +400,7 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, String> 
         }
         // Every report requires a positive ACK. Any failure returns without replay;
         // the Owner marks the outcome uncertain and gates later mutations.
-        session.execute_reports(reports).map_err(|error| error.to_string())?;
+        session.execute_rgb_usb_reports(reports).map_err(|error| error.to_string())?;
         let after = session.status();
         if !effect_cooling_confirmed(&after) {
             return Err("experimental RGB completed without confirmed positive fixed cooling snapshot".into());
@@ -615,6 +623,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn experimental_rgb_bluetooth_is_rejected_before_hid_open() {
+        let plans = RgbEffectPlans { usb: vec![] };
+        assert!(plans.for_transport(Transport::Usb).is_ok());
+        assert_eq!(
+            plans.for_transport(Transport::Bluetooth).unwrap_err(),
+            "experimental RGB effect upload requires USB; Bluetooth framing is unverified"
+        );
     }
 
     #[test]
