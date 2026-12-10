@@ -336,7 +336,7 @@ bool Backend::sendExperimentalRgbEffect(const QString &effect)
         QStringLiteral("StaticSingle"), QStringLiteral("Breathing"), QStringLiteral("Wave"),
         QStringLiteral("Rainbow"), QStringLiteral("Flash"), QStringLiteral("Streaming"),
         QStringLiteral("StaticMulti"), QStringLiteral("Rotation")};
-    if (!m_connected || !m_experimentalRgbEffects || !effects.contains(effect)
+    if (!m_connected || !m_experimentalRgbEffects || m_smartMode || !effects.contains(effect)
         || m_command.state() != QLocalSocket::ConnectedState)
         return false;
     send(QJsonObject{{QStringLiteral("request"), QStringLiteral("set_lighting")},

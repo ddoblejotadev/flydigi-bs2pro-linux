@@ -30,6 +30,7 @@ pub enum SubmitError {
     Timeout,
     InsufficientTime,
     Uncertain,
+    ManualCoolingRequired,
     Backend(String),
 }
 
@@ -207,6 +208,12 @@ fn run<B: Backend>(
                             let _ = req.reply.send(Err(SubmitError::Backend(error)));
                         }
                     }
+                    continue;
+                }
+                // Reject before touching hardware: a failed experimental upload must not
+                // turn the host's Auto cooling policy off merely because it was requested.
+                if auto && matches!(req.operation, Operation::RgbEffect(_)) {
+                    let _ = req.reply.send(Err(SubmitError::ManualCoolingRequired));
                     continue;
                 }
                 let op = req.operation;

@@ -214,6 +214,9 @@ fn decode_operation(
         Err(SubmitError::InsufficientTime) => {
             Err("experimental RGB was not started: insufficient execution time remains".into())
         }
+        Err(SubmitError::ManualCoolingRequired) => {
+            Err("experimental RGB requires Manual cooling; Auto remains enabled".into())
+        }
         Err(SubmitError::Timeout | SubmitError::Uncertain) => Err(
             "operation outcome unknown; cooling recovery required before another command".into(),
         ),
@@ -750,7 +753,7 @@ fn main() {
         match argument.as_str() {
             "--experimental-rgb-effects" => experimental_rgb_effects = true,
             "--help" | "-h" => {
-                println!("Usage: flydigi-bs2pro-linux-daemon [--experimental-rgb-effects]\n\nExperimental RGB effects are disabled by default. Enabling this flag permits set_lighting effect requests that also set experimental:true. This is an unverified Linux endpoint hypothesis (not proven BS2 Pro endpoint equivalence); 0x43 may replace saved lighting in flash, fan RPM may transiently fall to zero, and effects have no readback.");
+                println!("Usage: flydigi-bs2pro-linux-daemon [--experimental-rgb-effects]\n\nExperimental RGB effects are disabled by default. Enabling this flag permits set_lighting effect requests that also set experimental:true. Host Auto rejects effects before HID writes and remains enabled. A BS2 Pro live trial showed no visible effect and changed Auto to Manual; do not repeat until the model-specific route and transient cooling are measured. This is an unverified Linux endpoint hypothesis; 0x43 may replace saved lighting in flash, fan RPM may transiently fall to zero, and effects have no readback.");
                 return;
             }
             _ => {
@@ -787,6 +790,7 @@ mod tests {
     #[derive(Clone)]
     struct FakeBackend {
         events: Arc<Mutex<Vec<Operation>>>,
+        auto_changes: Arc<Mutex<Vec<bool>>>,
         fail_status_once: Arc<AtomicBool>,
         fail_effect_once: Arc<AtomicBool>,
     }
@@ -794,6 +798,7 @@ mod tests {
         fn new(events: Arc<Mutex<Vec<Operation>>>) -> Self {
             Self {
                 events,
+                auto_changes: Arc::new(Mutex::new(Vec::new())),
                 fail_status_once: Arc::new(AtomicBool::new(false)),
                 fail_effect_once: Arc::new(AtomicBool::new(false)),
             }
@@ -802,6 +807,9 @@ mod tests {
     impl Backend for FakeBackend {
         fn startup_recovery(&mut self) -> Result<bool, String> {
             Ok(false)
+        }
+        fn auto_state_changed(&mut self, enabled: bool) {
+            self.auto_changes.lock().unwrap().push(enabled);
         }
         fn execute(&mut self, operation: Operation) -> Result<String, String> {
             self.events.lock().unwrap().push(operation.clone());
@@ -933,6 +941,32 @@ mod tests {
             flydigi_bs2pro_linux_daemon::rgb_presets::encode(preset).len(),
             186
         );
+    }
+
+    #[test]
+    fn experimental_effect_in_auto_is_rejected_without_losing_auto_or_writing() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let fake = FakeBackend::new(events.clone());
+        let auto_changes = fake.auto_changes.clone();
+        let owner = Arc::new(Owner::start(fake, 8, Duration::from_secs(10)));
+        assert_eq!(ipc(owner.clone(), r#"{"request":"set_automatic"}"#)["reply"], "ok");
+        assert_eq!(ipc(owner.clone(), r#"{"request":"status"}"#)["host_auto"], true);
+        let before = events.lock().unwrap().clone();
+        let response = ipc_feature(
+            owner.clone(),
+            r#"{"request":"set_lighting","lighting":{"mode":{"mode":"effect"},"effect":"Rainbow"},"experimental":true}"#,
+            true,
+        );
+        assert_eq!(
+            response,
+            serde_json::json!({"reply":"error","message":"experimental RGB requires Manual cooling; Auto remains enabled"})
+        );
+        assert_eq!(ipc(owner.clone(), r#"{"request":"status"}"#)["host_auto"], true);
+        assert_eq!(*auto_changes.lock().unwrap(), [true]);
+        let after = events.lock().unwrap();
+        assert_eq!(after.len(), before.len() + 1); // Only the explicit status read is new.
+        assert_eq!(&after[..before.len()], before.as_slice());
+        assert_eq!(after.last(), Some(&Operation::Status));
     }
 
     #[test]

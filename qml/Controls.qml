@@ -34,8 +34,12 @@ Rectangle {
             Button {
                 objectName: "rgbEffectConfirm"
                 text: "Send once"
-                enabled: backend.connected && backend.experimentalRgbEffects
+                enabled: backend.connected && backend.experimentalRgbEffects && !backend.smartMode
                 onClicked: {
+                    if (backend.smartMode) {
+                        rgbConfirmation.feedback = "Not sent: Auto cooling remains enabled; experimental RGB requires Manual cooling."
+                        return;
+                    }
                     if (!backend.connected || !backend.experimentalRgbEffects) {
                         rgbConfirmation.feedback = "Not sent: experimental lighting is unavailable."
                         return;
@@ -50,9 +54,11 @@ Rectangle {
         contentItem: Label {
             text: rgbConfirmation.feedback.length > 0
                 ? rgbConfirmation.feedback
-                : (!backend.connected || !backend.experimentalRgbEffects
-                    ? "Not sent: experimental lighting is unavailable. Send once is disabled. Cancel or press Escape to close."
-                    : "The endpoint is unproven. 0x43 may replace persistent lighting; fan speed may reach 0 RPM. An ACK is not effect readback. Send this effect once?")
+                : (backend.smartMode
+                    ? "Not sent: Auto cooling remains enabled; experimental RGB requires Manual cooling. Cancel or press Escape to close."
+                    : (!backend.connected || !backend.experimentalRgbEffects
+                        ? "Not sent: experimental lighting is unavailable. Send once is disabled. Cancel or press Escape to close."
+                        : "The endpoint is unproven. 0x43 may replace persistent lighting; fan speed may reach 0 RPM. An ACK is not effect readback. Send this effect once?"))
             wrapMode: Text.WordWrap
         }
     }
@@ -592,15 +598,23 @@ Rectangle {
                 Layout.fillWidth: true
                 Accessible.name: "Experimental lighting effect"
                 model: ["StaticSingle", "Breathing", "Wave", "Rainbow", "Flash", "Streaming", "StaticMulti", "Rotation"]
-                enabled: backend.connected && backend.experimentalRgbEffects
+                enabled: backend.connected && backend.experimentalRgbEffects && !backend.smartMode
             }
             Button {
                 objectName: "rgbEffectSend"
                 text: "Send effect…"
                 Accessible.name: "Send experimental lighting effect"
-                enabled: backend.connected && backend.experimentalRgbEffects
+                enabled: backend.connected && backend.experimentalRgbEffects && !backend.smartMode
                 onClicked: rgbConfirmation.open()
             }
+        }
+        Text {
+            objectName: "rgbEffectAutoWarning"
+            Layout.fillWidth: true
+            visible: backend.connected && backend.experimentalRgbEffects && backend.smartMode
+            text: "RGB effects are unavailable in Auto. No effect will be sent or change cooling mode."
+            color: Theme.muted
+            wrapMode: Text.WordWrap
         }
 
         RowLayout {

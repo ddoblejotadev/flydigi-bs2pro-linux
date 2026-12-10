@@ -229,14 +229,33 @@ private slots:
         QVERIFY(!item("rgbEffectSend")->isEnabled());
         QCOMPARE(requests.size(), 0);
 
-        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
+                {"smart_mode", true}, {"fixed_gear", false}});
+        QVERIFY(backend->smartMode());
+        QVERIFY(!item("rgbEffectSelector")->isEnabled());
+        QVERIFY(!item("rgbEffectSend")->isEnabled());
+        QVERIFY(item("rgbEffectAutoWarning") && item("rgbEffectAutoWarning")->isVisible());
+        QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("Rainbow")));
+        QVERIFY(requests.isEmpty());
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
+                {"smart_mode", false}, {"fixed_gear", true}});
         QVERIFY(item("rgbEffectSelector")->isEnabled());
         QVERIFY(item("rgbEffectSend")->isEnabled());
         auto *confirmation = view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation"));
         QVERIFY(confirmation);
         click("rgbEffectSend");
         QTRY_VERIFY(confirmation->property("visible").toBool());
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
+                {"smart_mode", true}, {"fixed_gear", false}});
+        QVERIFY(confirmation->property("visible").toBool());
+        QVERIFY(!item("rgbEffectConfirm")->isEnabled());
+        auto *autoWarning = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
+        QVERIFY(autoWarning);
+        QVERIFY(autoWarning->property("text").toString().contains("Auto cooling remains enabled"));
         QVERIFY(requests.isEmpty());
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
+                {"smart_mode", false}, {"fixed_gear", true}});
+        QVERIFY(item("rgbEffectConfirm")->isEnabled());
         QTest::keyClick(view.get(), Qt::Key_Escape);
         QTRY_VERIFY(!confirmation->property("visible").toBool());
         QVERIFY(requests.isEmpty());
