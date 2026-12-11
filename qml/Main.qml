@@ -182,13 +182,14 @@ Window {
                 objectName: "bodyLayout"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                columns: window.width >= 980 ? 2 : 1
+                columns: window.width >= 1500 ? 3 : (window.width >= 980 ? 2 : 1)
                 columnSpacing: 18
                 rowSpacing: 18
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.fillHeight: bodyLayout.columns === 2
+                    Layout.fillHeight: bodyLayout.columns >= 2
+                    Layout.preferredWidth: bodyLayout.columns === 3 ? Math.min(660, window.width * 0.38) : -1
                     spacing: 18
 
                 Rectangle {
@@ -197,7 +198,7 @@ Window {
                     // caps itself inside (Gauge.dialSize) instead of the
                     // cell showing empty page background below it.
                     Layout.fillHeight: bodyLayout.columns === 2
-                    Layout.preferredHeight: bodyLayout.columns === 2 ? -1 : Math.max(280, Math.min(420, window.width * 0.6))
+                    Layout.preferredHeight: bodyLayout.columns >= 2 ? -1 : Math.max(280, Math.min(420, window.width * 0.6))
                     Layout.minimumHeight: 260
                     radius: Theme.radius
                     color: Theme.surface
@@ -260,15 +261,17 @@ Window {
                 ColumnLayout {
                     id: sideColumn
                     Layout.fillWidth: true
-                    Layout.fillHeight: bodyLayout.columns === 2
-                    Layout.preferredWidth: bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1
+                    Layout.fillHeight: bodyLayout.columns >= 2
+                    Layout.columnSpan: bodyLayout.columns === 3 ? 2 : 1
+                    Layout.preferredWidth: bodyLayout.columns === 3 ? window.width * 0.58 : (bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1)
                     Layout.maximumWidth: bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1
                     spacing: 18
 
                     Controls {
                         objectName: "coolingControls"
+                        splitLayout: bodyLayout.columns === 3
                         Layout.fillWidth: true
-                        Layout.fillHeight: bodyLayout.columns === 2
+                        Layout.fillHeight: bodyLayout.columns >= 2
                     }
                 }
             }
