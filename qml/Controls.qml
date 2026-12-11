@@ -34,10 +34,31 @@ Rectangle {
         property var draftColors: []
         property var previewColors: []
         property int previewSlot: 0
+        property int loopLength: 1
         property int selectedChip: 0
         property int draftSpeed: 95
 
+        function loopLengthFor(effectName, colors) {
+            switch (effectName) {
+            case "Breathing":
+                return Math.min(9, colors.length * 2 - 1) + 1;
+            case "Wave":
+            case "Streaming":
+            case "Rotation":
+                return 6;
+            case "Rainbow":
+                return 7;
+            case "Flash":
+                return 2;
+            default:
+                return 1;
+            }
+        }
+
         function refreshPreview() {
+            loopLength = loopLengthFor(effect, draftColors);
+            if (loopLength > 0)
+                previewSlot = previewSlot % loopLength;
             previewColors = backend.presetPreviewFrame(effect, draftColors, previewSlot);
         }
 
@@ -106,7 +127,7 @@ Rectangle {
             running: presetEditor.visible
             repeat: true
             onTriggered: {
-                presetEditor.previewSlot = (presetEditor.previewSlot + 1) % 10;
+                presetEditor.previewSlot = (presetEditor.previewSlot + 1) % presetEditor.loopLength;
                 presetEditor.refreshPreview();
             }
         }

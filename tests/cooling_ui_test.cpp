@@ -285,6 +285,9 @@ private slots:
         auto *editor = view->findChild<QObject *>(QStringLiteral("presetEditorDialog"));
         QVERIFY(editor);
         QTRY_VERIFY(editor->property("visible").toBool());
+        // Preview loops over the official frame count (LoopEnd+1), not all
+        // ten slots: StaticSingle is a single held frame, no black tail.
+        QCOMPARE(editor->property("loopLength").toInt(), 1);
         QVERIFY(item("presetEditorReset"));
         QVERIFY(item("presetEditorApply"));
         QVERIFY(item("presetPicker"));
@@ -323,6 +326,19 @@ private slots:
         QVERIFY(!backend->hasPresetColorOverride(QStringLiteral("StaticSingle")));
         QCOMPARE(item("presetBadge_StaticSingle")->property("text").toString(),
                  QStringLiteral("Default"));
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+        QCOMPARE(requests.size(), 4);
+
+        // Loop lengths follow the firmware conversion per effect.
+        click("presetEdit_Rainbow");
+        QTRY_VERIFY(editor->property("visible").toBool());
+        QCOMPARE(editor->property("loopLength").toInt(), 7);
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+        click("presetEdit_Breathing");
+        QTRY_VERIFY(editor->property("visible").toBool());
+        QCOMPARE(editor->property("loopLength").toInt(), 2);
         QTest::keyClick(view.get(), Qt::Key_Escape);
         QTRY_VERIFY(!editor->property("visible").toBool());
         QCOMPARE(requests.size(), 4);
