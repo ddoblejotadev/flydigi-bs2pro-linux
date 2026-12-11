@@ -248,8 +248,8 @@ Window {
                     id: sideColumn
                     Layout.fillWidth: true
                     Layout.fillHeight: bodyLayout.columns === 2
-                    Layout.preferredWidth: bodyLayout.columns === 2 ? 430 : -1
-                    Layout.maximumWidth: bodyLayout.columns === 2 ? 430 : -1
+                    Layout.preferredWidth: bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1
+                    Layout.maximumWidth: bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1
                     spacing: 18
 
                     TempList {

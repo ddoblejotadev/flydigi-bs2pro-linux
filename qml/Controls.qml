@@ -778,7 +778,7 @@ Rectangle {
             color: Theme.muted
             font.family: Theme.ui
             font.pixelSize: 12
-            elide: Text.ElideRight
+            wrapMode: Text.WordWrap
         }
 
         Rectangle {
