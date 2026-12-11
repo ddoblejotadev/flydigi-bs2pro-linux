@@ -515,6 +515,9 @@ void Backend::applyStatus(const QJsonObject &status)
     m_manualRpm = status.value(QStringLiteral("manual_rpm")).toInt(0);
     m_supply = status.value(QStringLiteral("supply")).toString();
     m_transport = status.value(QStringLiteral("transport")).toString();
+    const QJsonValue standby = status.value(QStringLiteral("standby"));
+    if (standby.isString() && !standby.toString().isEmpty())
+        m_standby = standby.toString();
 
     const QJsonValue ceiling = status.value(QStringLiteral("supply_max_rpm"));
     m_supplyMaxRpm = ceiling.isDouble() ? ceiling.toInt() : 4000;

@@ -30,6 +30,8 @@ pub struct StatusResponse {
     pub smart_mode: Option<bool>,
     pub fixed_gear: bool,
     pub gear_index: Option<u8>,
+    pub standby: Option<&'static str>,
+    pub asleep: Option<bool>,
     pub manual: Option<bool>,
     pub manual_rpm: Option<u16>,
     pub supply: Option<&'static str>,
@@ -52,6 +54,8 @@ impl StatusResponse {
             smart_mode: Some(false),
             fixed_gear: false,
             gear_index: None,
+            standby: None,
+            asleep: None,
             manual: Some(false),
             manual_rpm: None,
             supply: None,
@@ -80,6 +84,13 @@ impl StatusResponse {
             smart_mode: Some(status.mode == Mode::Realtime),
             fixed_gear: status.mode == Mode::Gear,
             gear_index: status.gear.index(),
+            standby: Some(match status.standby {
+                crate::protocol::Standby::Off => "off",
+                crate::protocol::Standby::Instant => "instant",
+                crate::protocol::Standby::Delayed => "delayed",
+                crate::protocol::Standby::Unknown(_) => "unknown",
+            }),
+            asleep: Some(status.asleep),
             manual: Some(false),
             manual_rpm: None,
             supply: match status.supply {
@@ -118,6 +129,14 @@ impl Session {
     /// Wake the device by sending SetStandby(Off) if it appears asleep.
     /// Requires a writable handle; caller must open with writable=true.
     pub fn wake(&mut self) -> io::Result<()> {
+        // A responsive, awake device needs no wake write — and skipping
+        // it preserves a user-configured standby mode (0x0D with value 0
+        // would reset it to Off on every poll). Only an unresponsive or
+        // asleep device gets the wake command.
+        let before = self.status();
+        if before.connected && before.asleep == Some(false) {
+            return Ok(());
+        }
         // Send SetStandby(Off) = 0x0D with value 0
         let report = match self.device.transport() {
             Transport::Bluetooth => vec![0x02, 0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
@@ -569,6 +588,18 @@ pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, RgbError> 
     Ok(confirmed)
 }
 
+pub fn execute_set_standby(mode: u8) -> Result<StatusResponse, String> {
+    let (mut session, _) = prepare_command_session()?;
+    let reports = crate::command::encode_set_standby(session.device.transport(), mode)
+        .map_err(|error| error.to_string())?;
+    let target = match mode {
+        0 => "off",
+        1 => "instant",
+        _ => "delayed",
+    };
+    finish_command_with(&mut session, &reports, |status| status.standby == Some(target))
+}
+
 pub fn execute_set_automatic() -> Result<StatusResponse, String> {
     let (mut session, _) = prepare_command_session()?;
     let reports = crate::command::encode_set_automatic(session.device.transport());
@@ -658,6 +689,8 @@ mod tests {
             smart_mode: Some(false),
             fixed_gear: false,
             gear_index: None,
+            standby: None,
+            asleep: None,
             manual: Some(false),
             manual_rpm: None,
             supply: None,
@@ -812,6 +845,8 @@ mod tests {
                     assert_eq!(status.smart_mode, Some(mode == 1));
                     assert_eq!(status.fixed_gear, mode == 0);
                     assert_eq!(status.manual, Some(false));
+                    assert_eq!(status.standby, Some("off"));
+                    assert_eq!(status.asleep, Some(false));
                     assert_eq!(status.current_rpm, Some(1700));
                     assert_eq!(status.target_rpm, Some(1700));
                 }

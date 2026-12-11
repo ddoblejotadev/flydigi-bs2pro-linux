@@ -28,7 +28,7 @@ use flydigi_bs2pro_linux_daemon::operations::{
 use flydigi_bs2pro_linux_daemon::rgb_presets::{Effect, Preset, Rgb};
 use flydigi_bs2pro_linux_daemon::session::{
     execute_set_gear, execute_set_manual, execute_set_rgb_effect, execute_set_rgb_power,
-    wake_and_status, StatusResponse,
+    execute_set_standby, wake_and_status, StatusResponse,
 };
 
 const SOCKET_NAME: &str = "flydigi-bs2pro-linux.sock";
@@ -72,6 +72,8 @@ struct HardwareBackend {
     /// Serialized curve policy the controller last ticked with; a change
     /// resets the controller so the new curve applies immediately.
     active_policy: Option<String>,
+    /// Last standby mode reported by the device ("off"/"instant"/"delayed").
+    standby: Option<String>,
 }
 
 fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
@@ -102,6 +104,13 @@ fn rgb_cooling_confirmed(status: &StatusResponse) -> bool {
 /// realtime/manual mode, so a positive-RPM realtime state is a valid
 /// ticking state; requiring fixed gear here forced a Standard-gear
 /// recovery on every tick that set a manual target.
+/// With standby delayed/instant the firmware may legitimately sleep
+/// between polls; a disconnected tick then means "asleep", not failure,
+/// and must not count toward killing Auto.
+fn tick_skip_asleep(standby: Option<&str>, connected: bool) -> bool {
+    !connected && matches!(standby, Some("delayed") | Some("instant"))
+}
+
 fn tick_cooling_confirmed(status: &StatusResponse) -> bool {
     status.connected
         && status.target_rpm.unwrap_or(0) > 0
@@ -130,6 +139,7 @@ impl HardwareBackend {
             controller: ControllerState::default(),
             strip_on: None,
             active_policy: None,
+            standby: None,
         }
     }
 
@@ -182,6 +192,9 @@ impl Backend for HardwareBackend {
                 if self.strip_on.is_some() {
                     status.strip_on = self.strip_on;
                 }
+                if let Some(standby) = status.standby {
+                    self.standby = Some(standby.to_string());
+                }
                 status
             }
             Operation::Gear(index, rpm) => {
@@ -210,6 +223,16 @@ impl Backend for HardwareBackend {
                 self.strip_on = status.strip_on;
                 status
             }
+            Operation::Standby(mode) => {
+                if mode > 2 {
+                    return Err(ExecuteError::NotSent(
+                        "standby mode must be off, instant, or delayed".into(),
+                    ));
+                }
+                let status = execute_set_standby(mode).map_err(failed)?;
+                self.standby = status.standby.map(str::to_string);
+                status
+            }
             Operation::Recover => {
                 return Err(ExecuteError::NotSent(
                     "recovery must use the actor-owned route".into(),
@@ -232,6 +255,12 @@ impl Backend for HardwareBackend {
         let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
         let temperature = flydigi_bs2pro_linux_daemon::sensors::primary_temperature(&readings);
         let status = wake_and_status();
+        if let Some(standby) = status.standby {
+            self.standby = Some(standby.to_string());
+        }
+        if tick_skip_asleep(self.standby.as_deref(), status.connected) {
+            return Ok(());
+        }
         if !auto_tick_connection(&status)? {
             return Ok(());
         }
@@ -391,6 +420,30 @@ fn handle_connection_with_features(
                     &serde_json::json!({"reply":"error","message":message}),
                 )?,
             },
+            Some("set_standby") => {
+                let mode = match request.get("standby").and_then(serde_json::Value::as_str) {
+                    Some("off") => 0,
+                    Some("instant") => 1,
+                    Some("delayed") => 2,
+                    _ => {
+                        write_json(
+                            &mut stream,
+                            &serde_json::json!({"reply":"error","message":"standby must be off, instant, or delayed"}),
+                        )?;
+                        continue;
+                    }
+                };
+                match submit_operation(&owner, Operation::Standby(mode)) {
+                    Ok((status, _)) => write_json(
+                        &mut stream,
+                        &serde_json::json!({"reply":"ok","readback_confirmed":true,"status":status}),
+                    )?,
+                    Err(message) => write_json(
+                        &mut stream,
+                        &serde_json::json!({"reply":"error","message":message}),
+                    )?,
+                }
+            }
             Some("set_manual") => {
                 let Some(rpm) = request
                     .get("rpm")
@@ -474,6 +527,7 @@ fn handle_connection_with_features(
                         "transport": status["transport"],
                         "lighting": status["lighting"],
                         "strip_on": status["strip_on"],
+                        "standby": status["standby"],
                         "experimental_rgb_effects": status["transport"].as_str() == Some("cable"),
                         "curve_preset": flydigi_bs2pro_linux_daemon::curve::load_active().preset,
                         "revision": status["revision"],
@@ -838,7 +892,7 @@ mod tests {
     use super::{
         auto_tick_connection, bind_listener, cooling_recovery_confirmed, default_socket_in,
         handle_connection_with_features, policy_changed, rgb_cooling_confirmed,
-        tick_cooling_confirmed, timeout_for_operation, Backend,
+        tick_cooling_confirmed, tick_skip_asleep, timeout_for_operation, Backend,
         DaemonError, Effect, ExecuteError, HardwareBackend, Operation, Owner, Preset, Rgb,
     };
     use flydigi_bs2pro_linux_daemon::session::StatusResponse;
@@ -1036,6 +1090,37 @@ mod tests {
                 blue: 3
             }]
         );
+    }
+
+    #[test]
+    fn set_standby_routes_through_owner_and_status_reports_mode() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let owner = Arc::new(Owner::start(
+            FakeBackend::new(events.clone()),
+            8,
+            Duration::from_secs(10),
+        ));
+        let response = ipc(
+            owner.clone(),
+            r#"{"request":"set_standby","standby":"delayed"}"#,
+        );
+        assert_eq!(response["reply"], "ok", "{response}");
+        assert_eq!(response["readback_confirmed"], true);
+        let bogus = ipc(
+            owner.clone(),
+            r#"{"request":"set_standby","standby":"bogus"}"#,
+        );
+        assert_eq!(bogus["reply"], "error");
+        assert!(bogus["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("standby"));
+        let status = ipc(owner.clone(), r#"{"request":"status"}"#);
+        assert!(
+            status.as_object().is_some_and(|o| o.contains_key("standby")),
+            "status missing standby key: {status}"
+        );
+        assert_eq!(*events.lock().unwrap(), [Operation::Standby(2), Operation::Status]);
     }
 
     #[test]
@@ -1356,6 +1441,15 @@ mod tests {
         edited.points[0].rpm = 500;
         assert!(policy_changed(&mut last, &edited));
         assert!(!policy_changed(&mut last, &edited));
+    }
+
+    #[test]
+    fn tick_skip_asleep_only_for_sleep_capable_standby_modes() {
+        assert!(tick_skip_asleep(Some("delayed"), false));
+        assert!(tick_skip_asleep(Some("instant"), false));
+        assert!(!tick_skip_asleep(Some("off"), false));
+        assert!(!tick_skip_asleep(None, false));
+        assert!(!tick_skip_asleep(Some("delayed"), true));
     }
 
     #[test]

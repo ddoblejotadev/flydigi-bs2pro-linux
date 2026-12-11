@@ -31,6 +31,8 @@ pub enum EncodeError {
     RpmOutOfRange,
     #[error("rpm {rpm} exceeds supply limit {limit}")]
     SupplyLimit { rpm: u16, limit: u16 },
+    #[error("standby mode {0} is invalid; expected 0 (off), 1 (instant), or 2 (delayed)")]
+    InvalidStandby(u8),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,6 +51,15 @@ impl Report {
 
 pub fn encode_set_automatic(transport: Transport) -> Vec<Report> {
     vec![encode(transport, 0x23, &[])]
+}
+
+/// Set the firmware standby behaviour: 0=off (never sleep), 1=instant
+/// (sleep immediately when stopped), 2=delayed (sleep after a delay).
+pub fn encode_set_standby(transport: Transport, mode: u8) -> Result<Vec<Report>, EncodeError> {
+    if mode > 2 {
+        return Err(EncodeError::InvalidStandby(mode));
+    }
+    Ok(vec![encode(transport, 0x0d, &[mode])])
 }
 
 /// Query the six-LED side strip power flag.
@@ -175,6 +186,20 @@ fn encode(transport: Transport, command: u8, payload: &[u8]) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_standby_reports_match_flydigi_framing() {
+        // 0x0D with payload mode: 0=off, 1=instant, 2=delayed.
+        let usb = encode_set_standby(Transport::Usb, 2).unwrap();
+        assert_eq!(usb.len(), 1);
+        assert_eq!(usb[0].bytes.len(), 31);
+        assert_eq!(&usb[0].bytes[..6], &[0x5a, 0xa5, 0x0d, 0x03, 0x02, 0x12]);
+        assert_eq!(usb[0].command(Transport::Usb), 0x0d);
+        let bt = encode_set_standby(Transport::Bluetooth, 1).unwrap();
+        assert_eq!(bt[0].bytes.len(), 25);
+        assert_eq!(&bt[0].bytes[..7], &[0x02, 0x5a, 0xa5, 0x0d, 0x03, 0x01, 0x11]);
+        assert!(encode_set_standby(Transport::Usb, 3).is_err());
+    }
 
     #[test]
     fn rgb_usb_reports_match_original_cooler_sdk_writer_bytes() {

@@ -473,6 +473,7 @@ Rectangle {
                 delegate: Rectangle {
                     required property var modelData
 
+                    objectName: "standby_" + modelData.value
                     readonly property bool selected: backend.standby === modelData.value
 
                     width: 66
@@ -497,6 +498,15 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            text: "Standby is the cooler's own sleep behavior when idle: Off never sleeps, Instant sleeps right away, Delayed after a timeout. While the daemon polls every second the cooler may wake again on its own — Off is recommended with the daemon running."
+            color: Theme.muted
+            font.family: Theme.ui
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
         }
 
         // Lighting ----------------------------------------------------------

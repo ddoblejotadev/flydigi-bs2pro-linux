@@ -17,6 +17,7 @@ pub enum Operation {
     Automatic,
     Rgb(bool),
     RgbEffect(crate::rgb_presets::Preset),
+    Standby(u8),
     Recover,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

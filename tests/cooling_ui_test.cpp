@@ -340,6 +340,21 @@ private slots:
         QCOMPARE(requests.size(), 0);
     }
 
+    void standbySelectionSendsCommand()
+    {
+        view->resize(640, 1200);
+        report({{"reply", "status"}, {"connected", true}, {"standby", "off"}});
+        QCOMPARE(backend->standby(), QString("off"));
+        QVERIFY(item("standby_delayed"));
+        click("standby_delayed");
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.last(), QByteArray(
+            "{\"request\":\"set_standby\",\"standby\":\"delayed\"}\n"));
+        // Readback drives the segment, not just the optimistic click.
+        report({{"reply", "status"}, {"connected", true}, {"standby", "instant"}});
+        QCOMPARE(backend->standby(), QString("instant"));
+    }
+
     void lightingSwitchKeyboardAndDisconnect()
     {
         view->resize(640, 1200);
