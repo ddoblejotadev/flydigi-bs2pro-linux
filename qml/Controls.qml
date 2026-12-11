@@ -8,9 +8,9 @@ import FlydigiSpace
 Rectangle {
     id: card
 
-    color: Theme.surface
+    color: card.splitLayout ? "transparent" : Theme.surface
     radius: Theme.radius
-    border.width: 1
+    border.width: card.splitLayout ? 0 : 1
     border.color: Theme.line
 
     implicitHeight: content.implicitHeight + 44
@@ -687,9 +687,19 @@ Rectangle {
         columnSpacing: card.compact ? 12 : 18
         rowSpacing: card.compact ? 8 : 12
 
-        ColumnLayout {
+        Rectangle {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
+            color: card.splitLayout ? Theme.surface : "transparent"
+            radius: Theme.radius
+            border.width: card.splitLayout ? 1 : 0
+            border.color: Theme.line
+            implicitHeight: partA.implicitHeight + (card.splitLayout ? 24 : 0)
+
+        ColumnLayout {
+            id: partA
+            anchors.fill: parent
+            anchors.margins: card.splitLayout ? 12 : 0
             spacing: card.compact ? 8 : 12
 
         // Speed -------------------------------------------------------------
@@ -938,7 +948,7 @@ Rectangle {
                                 text: gearCard.modelData.name
                                 color: Theme.text
                                 font.family: Theme.ui
-                                font.pixelSize: 14
+                                font.pixelSize: card.compact ? 12 : 13
                                 font.weight: Font.DemiBold
                                 font.capitalization: Font.AllUppercase
                                 font.letterSpacing: 0.6
@@ -1014,7 +1024,7 @@ Rectangle {
                     readonly property bool selected: backend.standby === modelData.value
 
                     width: 66
-                    height: 26
+                    height: 28
                     radius: 8
                     color: selected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16) : "transparent"
                     border.width: 1
@@ -1048,9 +1058,21 @@ Rectangle {
 
         }
 
-        ColumnLayout {
+        }
+
+        Rectangle {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
+            color: card.splitLayout ? Theme.surface : "transparent"
+            radius: Theme.radius
+            border.width: card.splitLayout ? 1 : 0
+            border.color: Theme.line
+            implicitHeight: partB.implicitHeight + (card.splitLayout ? 24 : 0)
+
+        ColumnLayout {
+            id: partB
+            anchors.fill: parent
+            anchors.margins: card.splitLayout ? 12 : 0
             spacing: card.compact ? 8 : 12
 
         // Lighting ----------------------------------------------------------
@@ -1180,7 +1202,7 @@ Rectangle {
 
                     objectName: "rgbPreset_" + modelData.name
                     Layout.fillWidth: true
-                    height: card.compact ? 64 : 76
+                    height: card.compact ? 78 : 92
                     radius: 12
                     enabled: presetsEnabled
                     opacity: enabled ? 1 : 0.45
@@ -1206,8 +1228,7 @@ Rectangle {
                     Keys.onSpacePressed: applyPreset()
 
                     ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 8
+                        anchors.centerIn: parent
                         spacing: 3
                         // Above the card-wide MouseArea declared below, so
                         // the footer Edit button receives its clicks.
@@ -1347,6 +1368,8 @@ Rectangle {
                 font.pixelSize: card.compact ? 11 : 12
                 wrapMode: Text.WordWrap
             }
+
+        }
 
         }
 
