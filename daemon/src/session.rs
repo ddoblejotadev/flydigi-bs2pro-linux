@@ -601,6 +601,16 @@ pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, RgbError> 
     Ok(confirmed)
 }
 
+/// Query the strip power flag on a fresh writable session (used once at
+/// daemon startup to seed the reported strip state).
+pub fn query_strip_power() -> Option<bool> {
+    let devices = device::discover().ok()?;
+    let device = devices.first()?.clone();
+    let mut session = Session::open_writable(device).ok()?;
+    session.wake().ok()?;
+    session.query_rgb_power().ok()
+}
+
 pub fn execute_set_standby(mode: u8) -> Result<StatusResponse, String> {
     let (mut session, _) = prepare_command_session()?;
     let reports = crate::command::encode_set_standby(session.device.transport(), mode)

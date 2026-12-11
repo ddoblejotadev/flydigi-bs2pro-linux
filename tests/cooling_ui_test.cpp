@@ -1,7 +1,9 @@
 #include "backend.h"
 
 #include <QColor>
+#include <QFile>
 #include <QJsonArray>
+#include <QStandardPaths>
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QPointer>
@@ -113,6 +115,14 @@ private slots:
     void init()
     {
         QVERIFY(directory.isValid());
+        // Isolate persisted config (gui-state/preset-colors/custom curve)
+        // per test: Backend loads it at construction.
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        const QString configDir =
+            QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        QFile::remove(configDir + QStringLiteral("/gui-state.json"));
+        QFile::remove(configDir + QStringLiteral("/preset-colors.json"));
+        QFile::remove(configDir + QStringLiteral("/custom-curve.json"));
         // A failed init() skips cleanup(), so a previous server may still be
         // listening when the next data row starts.
         if (server.isListening())
@@ -227,6 +237,12 @@ private slots:
         QCOMPARE(backend->lightColor(), QString("#123456"));
         QCOMPARE(backend->lightBrightness(), 65);
         QVERIFY(!backend->lightIndicators());
+        // Daemon-reported strip power syncs the toggle when no lighting
+        // config accompanies it (e.g. first status after a restart).
+        report({{"reply", "status"}, {"connected", true}, {"strip_on", true}});
+        QVERIFY(backend->stripOn());
+        report({{"reply", "status"}, {"connected", true}, {"strip_on", false}});
+        QVERIFY(!backend->stripOn());
     }
 
     void experimentalPresetsApplyOnTap()
@@ -247,6 +263,7 @@ private slots:
         QVERIFY(backend->smartMode());
         QVERIFY(item("rgbPreset_Rainbow")->isEnabled());
         QVERIFY(item("rgbEffectSpeed"));
+        backend->setRgbEffectSpeed(95);
         QCOMPARE(backend->rgbEffectSpeed(), 95);
         backend->setRgbEffectSpeed(100);
         click("rgbPreset_Rainbow");
@@ -278,6 +295,7 @@ private slots:
         QTRY_COMPARE(requests.size(), 3);
         QVERIFY(requests.last().contains("\"effect\":\"StaticSingle\""));
         QVERIFY(requests.last().contains("\"colors\":[{\"b\":255,\"g\":0,\"r\":0}]"));
+        QCOMPARE(backend->presetEffect(), QStringLiteral("StaticSingle"));
 
         // Editor dialog: HSV picker recolors the selected chip, name +
         // Apply saves it, and the card badge shows the saved name.

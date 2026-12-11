@@ -16,7 +16,6 @@ Rectangle {
     implicitHeight: content.implicitHeight + 44
 
     // Symbolic daemon effect name; the preset cards below set this.
-    property string selectedRgbEffect: "Rainbow"
     property bool presetApplied: false
     // Wide windows split the card into Speed/Gears and Lighting columns.
     property bool splitLayout: false
@@ -229,7 +228,7 @@ Rectangle {
                         height: 30
                         radius: 15
                         color: modelData
-                        border.width: presetEditor.selectedChip === index ? 2 : 1
+                        border.width: 2
                         border.color: presetEditor.selectedChip === index ? Theme.accent : Theme.line
 
                         MouseArea {
@@ -540,7 +539,7 @@ Rectangle {
                     onClicked: {
                         backend.setPresetColors(presetEditor.effect, presetEditor.draftColors, presetNameField.text.trim(), Math.round(presetEditor.draftSpeed));
                         if (backend.sendExperimentalRgbEffect(presetEditor.effect)) {
-                            card.selectedRgbEffect = presetEditor.effect;
+                            backend.setPresetEffect(presetEditor.effect);
                             card.presetApplied = true;
                         }
                         presetEditor.close();
@@ -1203,7 +1202,7 @@ Rectangle {
                 delegate: Rectangle {
                     required property var modelData
 
-                    readonly property bool selected: card.selectedRgbEffect === modelData.name
+                    readonly property bool selected: backend.presetEffect === modelData.name
                     readonly property bool presetsEnabled: backend.connected && backend.experimentalRgbEffects
 
                     objectName: "rgbPreset_" + modelData.name
@@ -1214,7 +1213,7 @@ Rectangle {
                     opacity: enabled ? 1 : 0.45
                     color: selected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
                                     : (mouseArea.containsMouse ? Theme.surfaceHi : "transparent")
-                    border.width: selected || activeFocus ? 2 : 1
+                    border.width: 2
                     border.color: selected || activeFocus
                                   ? Theme.accent : Theme.line
                     activeFocusOnTab: enabled
@@ -1224,7 +1223,7 @@ Rectangle {
 
                     function applyPreset() {
                         if (backend.sendExperimentalRgbEffect(modelData.name)) {
-                            card.selectedRgbEffect = modelData.name;
+                            backend.setPresetEffect(modelData.name);
                             card.presetApplied = true;
                         }
                     }
@@ -1348,7 +1347,7 @@ Rectangle {
                 onMoved: backend.setRgbEffectSpeed(Math.round(value))
                 onPressedChanged: {
                     if (!pressed && card.presetApplied)
-                        backend.sendExperimentalRgbEffect(card.selectedRgbEffect);
+                        backend.sendExperimentalRgbEffect(backend.presetEffect);
                 }
             }
 

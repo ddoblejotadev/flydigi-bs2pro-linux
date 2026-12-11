@@ -28,7 +28,7 @@ use flydigi_bs2pro_linux_daemon::operations::{
 use flydigi_bs2pro_linux_daemon::rgb_presets::{Effect, Preset, Rgb};
 use flydigi_bs2pro_linux_daemon::session::{
     execute_set_gear, execute_set_manual, execute_set_rgb_effect, execute_set_rgb_power,
-    execute_set_standby, wake_and_status, StatusResponse,
+    execute_set_standby, query_strip_power, wake_and_status, StatusResponse,
 };
 
 const SOCKET_NAME: &str = "flydigi-bs2pro-linux.sock";
@@ -161,6 +161,9 @@ impl HardwareBackend {
         if !rgb_cooling_confirmed(&status) {
             self.recover_standard()?;
         }
+        // Seed the strip-power cache so status reports it truthfully
+        // from the first poll after a restart.
+        self.strip_on = query_strip_power();
         Ok(self.resume_auto)
     }
 }

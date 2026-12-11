@@ -1,6 +1,8 @@
 #include "backend.h"
 
+#include <QFile>
 #include <QJsonArray>
+#include <QStandardPaths>
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QPointer>
@@ -99,6 +101,26 @@ private slots:
         QCOMPARE(reloaded.presetColorList("Wave"), QVariantList({QStringLiteral("#0074FF")}));
     }
 
+    void guiStatePersistsAcrossInstances()
+    {
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        backend->setRgbEffectSpeed(40);
+        backend->setPresetEffect("Wave");
+        backend->setStrip(true);
+        Backend reloaded;
+        QCOMPARE(reloaded.rgbEffectSpeed(), 40);
+        QCOMPARE(reloaded.presetEffect(), QStringLiteral("Wave"));
+        QCOMPARE(reloaded.lightMode(), QStringLiteral("static"));
+        QVERIFY(reloaded.stripOn());
+        // Unknown preset names are ignored, never persisted.
+        reloaded.setPresetEffect("bogus");
+        QCOMPARE(reloaded.presetEffect(), QStringLiteral("Wave"));
+        // Restore defaults so later tests in this process start clean.
+        reloaded.setRgbEffectSpeed(95);
+        reloaded.setPresetEffect("Rainbow");
+        reloaded.setStrip(false);
+    }
+
     void localCustomCurvePersistsWithoutSending()
     {
         qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
@@ -121,6 +143,14 @@ private slots:
     void init()
     {
         QVERIFY(directory.isValid());
+        // Isolate persisted config (gui-state/preset-colors/custom curve)
+        // per test: Backend loads it at construction.
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        const QString configDir =
+            QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        QFile::remove(configDir + QStringLiteral("/gui-state.json"));
+        QFile::remove(configDir + QStringLiteral("/preset-colors.json"));
+        QFile::remove(configDir + QStringLiteral("/custom-curve.json"));
         QVERIFY(server.listen(directory.filePath("daemon.sock")));
         connect(&server, &QLocalServer::newConnection, this, [this] {
             while (auto *socket = server.nextPendingConnection()) {

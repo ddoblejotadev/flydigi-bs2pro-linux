@@ -20,6 +20,7 @@ class Backend : public QObject
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
     Q_PROPERTY(bool experimentalRgbEffects READ experimentalRgbEffects NOTIFY changed)
     Q_PROPERTY(int rgbEffectSpeed READ rgbEffectSpeed WRITE setRgbEffectSpeed NOTIFY changed)
+    Q_PROPERTY(QString presetEffect READ presetEffect WRITE setPresetEffect NOTIFY changed)
     Q_PROPERTY(int presetOverridesVersion READ presetOverridesVersion NOTIFY changed)
     Q_PROPERTY(QString socketPath READ socketPath NOTIFY changed)
     Q_PROPERTY(QString model READ model NOTIFY changed)
@@ -64,6 +65,7 @@ public:
     bool experimentalRgbEffects() const { return m_experimentalRgbEffects; }
     /// Preset animation speed as a 1..100 slider percent (100 = fastest).
     int rgbEffectSpeed() const { return m_rgbEffectSpeed; }
+    QString presetEffect() const { return m_presetEffect; }
     int presetOverridesVersion() const { return m_presetOverridesVersion; }
     QString model() const { return m_model; }
     int currentRpm() const { return m_currentRpm; }
@@ -145,6 +147,7 @@ public slots:
     /// One of the five presets burned into the firmware (1-5).
     void setLightEffect(int effect);
     void setRgbEffectSpeed(int percent);
+    void setPresetEffect(const QString &effect);
     /// Saved per-effect color sequence (#RRGGBB list), or the official
     /// defaults when the user never overrode this effect.
     QVariantList presetColorList(const QString &effect) const;
@@ -183,6 +186,7 @@ private:
     void applyGears(const QJsonObject &reply);
     void applyConfig(const QJsonObject &reply);
     void pushLighting();
+    void saveGuiState() const;
     void sendLighting();
     void fail(const QString &message);
     void readLines(QLocalSocket *socket, QByteArray &buffer);
@@ -220,6 +224,7 @@ private:
     QString m_lightColor = QStringLiteral("#22D3EE");
     int m_lightEffect = 5;
     int m_rgbEffectSpeed = 95;
+    QString m_presetEffect = QStringLiteral("Rainbow");
     QVariantMap m_presetColorOverrides;
     int m_presetOverridesVersion = 0;
     int m_lightBrightness = 100;

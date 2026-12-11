@@ -50,6 +50,21 @@ QString presetColorsPath()
         + QStringLiteral("/preset-colors.json");
 }
 
+QString guiStatePath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+        + QStringLiteral("/gui-state.json");
+}
+
+bool isKnownPresetEffect(const QString &effect)
+{
+    static const QSet<QString> known{
+        QStringLiteral("StaticSingle"), QStringLiteral("Breathing"), QStringLiteral("Wave"),
+        QStringLiteral("Rainbow"), QStringLiteral("Flash"), QStringLiteral("Streaming"),
+        QStringLiteral("StaticMulti"), QStringLiteral("Rotation")};
+    return known.contains(effect);
+}
+
 QList<QColor> parseHexColors(const QVariantList &colors)
 {
     QList<QColor> parsed;
@@ -218,6 +233,21 @@ Backend::Backend(QObject *parent)
                 if (!entry.value(QStringLiteral("colors")).toList().isEmpty())
                     m_presetColorOverrides.insert(it.key(), entry);
             }
+        }
+    }
+    {
+        QFile file(guiStatePath());
+        if (file.open(QIODevice::ReadOnly)) {
+            const QJsonObject state = QJsonDocument::fromJson(file.readAll()).object();
+            const QString mode = state.value(QStringLiteral("lightMode")).toString();
+            if (mode == QLatin1String("static") || mode == QLatin1String("effect"))
+                m_lightMode = mode;
+            const int speed = state.value(QStringLiteral("speed")).toInt();
+            if (speed >= 1 && speed <= 100)
+                m_rgbEffectSpeed = speed;
+            const QString effect = state.value(QStringLiteral("presetEffect")).toString();
+            if (isKnownPresetEffect(effect))
+                m_presetEffect = effect;
         }
     }
     m_reconnect.setInterval(1000);
@@ -558,7 +588,28 @@ void Backend::setRgbEffectSpeed(int percent)
     if (clamped == m_rgbEffectSpeed)
         return;
     m_rgbEffectSpeed = clamped;
+    saveGuiState();
     emit changed();
+}
+
+void Backend::setPresetEffect(const QString &effect)
+{
+    if (!isKnownPresetEffect(effect) || effect == m_presetEffect)
+        return;
+    m_presetEffect = effect;
+    saveGuiState();
+    emit changed();
+}
+
+void Backend::saveGuiState() const
+{
+    QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
+    const QJsonObject state{{QStringLiteral("lightMode"), m_lightMode},
+                            {QStringLiteral("speed"), m_rgbEffectSpeed},
+                            {QStringLiteral("presetEffect"), m_presetEffect}};
+    QFile file(guiStatePath());
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        file.write(QJsonDocument(state).toJson());
 }
 
 bool Backend::sendExperimentalRgbEffect(const QString &effect)
@@ -576,6 +627,7 @@ bool Backend::sendExperimentalRgbEffect(const QString &effect)
     // saved per-preset speed wins over the global slider.
     const int protoSpeed = (101 - presetSpeedFor(effect)) * 10;
     m_lightMode = QStringLiteral("effect");
+    saveGuiState();
     QJsonObject lighting{
         {QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("effect")}}},
         {QStringLiteral("effect"), effect},
@@ -632,6 +684,7 @@ void Backend::setLightIndicators(bool on)
 
 void Backend::pushLighting()
 {
+    saveGuiState();
     emit changed();
     m_lightTimer.start();
 }
@@ -773,6 +826,15 @@ void Backend::applyStatus(const QJsonObject &status)
             const QJsonValue indicators = lighting.value(QStringLiteral("indicators"));
             if (indicators.isBool())
                 m_lightIndicators = indicators.toBool();
+        }
+        // Daemon-reported strip power (startup query cache) keeps the
+        // toggle truthful across restarts when no lighting config came.
+        const QJsonValue stripOn = status.value(QStringLiteral("strip_on"));
+        if (stripOn.isBool()) {
+            if (stripOn.toBool() && m_lightMode == QLatin1String("off"))
+                m_lightMode = QStringLiteral("static");
+            else if (!stripOn.toBool() && m_lightMode == QLatin1String("static"))
+                m_lightMode = QStringLiteral("off");
         }
     }
 
