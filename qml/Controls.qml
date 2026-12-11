@@ -688,8 +688,10 @@ Rectangle {
         rowSpacing: card.compact ? 8 : 12
 
         Rectangle {
+            objectName: "presetPartSpeed"
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
+            Layout.fillHeight: card.splitLayout
             color: card.splitLayout ? Theme.surface : "transparent"
             radius: Theme.radius
             border.width: card.splitLayout ? 1 : 0
@@ -994,6 +996,8 @@ Rectangle {
             color: Theme.line
         }
 
+        Item { Layout.fillHeight: true }
+
         // Standby and strip --------------------------------------------------
         RowLayout {
             Layout.fillWidth: true
@@ -1061,8 +1065,10 @@ Rectangle {
         }
 
         Rectangle {
+            objectName: "presetPartLighting"
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
+            Layout.fillHeight: card.splitLayout
             color: card.splitLayout ? Theme.surface : "transparent"
             radius: Theme.radius
             border.width: card.splitLayout ? 1 : 0
@@ -1317,6 +1323,8 @@ Rectangle {
                 }
             }
         }
+
+        Item { Layout.fillHeight: true }
 
         RowLayout {
             Layout.fillWidth: true

@@ -108,6 +108,16 @@ private slots:
         const QPointF bottomRight = item->mapToScene(QPointF(item->width(), item->height()));
         QVERIFY(bottomRight.y() <= window->height());
 
+        // Both split cards fill the row height and end aligned: no empty
+        // page-background hole under the shorter Lighting column.
+        auto *speedCard = window->findChild<QQuickItem *>(QStringLiteral("presetPartSpeed"));
+        auto *lightingCard = window->findChild<QQuickItem *>(QStringLiteral("presetPartLighting"));
+        QVERIFY(speedCard && lightingCard);
+        const qreal speedBottom = speedCard->mapToScene(QPointF(0, speedCard->height())).y();
+        const qreal lightingBottom = lightingCard->mapToScene(QPointF(0, lightingCard->height())).y();
+        QVERIFY(qAbs(speedBottom - lightingBottom) <= 2);
+        QVERIFY(lightingBottom > window->height() - 200);
+
         // Short windows switch to compact density: same width, lower
         // height, and the scrollable content gets shorter.
         auto *scroll = window->findChild<QObject *>(QStringLiteral("pageScroll"));
