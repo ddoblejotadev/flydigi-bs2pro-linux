@@ -18,8 +18,6 @@ Rectangle {
     // Symbolic daemon effect name; the preset cards below set this.
     property string selectedRgbEffect: "Rainbow"
     property bool presetApplied: false
-    // Wide windows split the card into Speed/Gears and Lighting columns.
-    property bool splitLayout: false
 
 
     Dialog {
@@ -677,18 +675,11 @@ Rectangle {
         }
     }
 
-    GridLayout {
+    ColumnLayout {
         id: content
         anchors.fill: parent
         anchors.margins: 18
-        columns: card.splitLayout ? 2 : 1
-        columnSpacing: 18
-        rowSpacing: 12
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignTop
-            spacing: 12
+        spacing: 12
 
         // Speed -------------------------------------------------------------
         RowLayout {
@@ -1044,13 +1035,6 @@ Rectangle {
             wrapMode: Text.WordWrap
         }
 
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignTop
-            spacing: 12
-
         // Lighting ----------------------------------------------------------
         Rectangle {
             Layout.fillWidth: true
@@ -1341,6 +1325,5 @@ Rectangle {
 
         }
 
-        }
     }
 }
