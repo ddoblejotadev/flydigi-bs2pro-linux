@@ -245,6 +245,9 @@ private slots:
         QVERIFY(backend->smartMode());
         QVERIFY(item("rgbPreset_Rainbow")->isEnabled());
         QVERIFY(item("rgbEffectSend")->isEnabled());
+        QVERIFY(item("rgbEffectSpeed"));
+        QCOMPARE(backend->rgbEffectSpeed(), 95);
+        backend->setRgbEffectSpeed(100);
         click("rgbPreset_Rainbow");
         auto *confirmation = view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation"));
         QVERIFY(confirmation);
@@ -260,7 +263,7 @@ private slots:
         QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.last(), QByteArray(
-            "{\"experimental\":true,\"lighting\":{\"effect\":\"Rainbow\",\"mode\":{\"mode\":\"effect\"}},\"request\":\"set_lighting\"}\n"));
+            "{\"experimental\":true,\"lighting\":{\"effect\":\"Rainbow\",\"mode\":{\"mode\":\"effect\"},\"speed\":10},\"request\":\"set_lighting\"}\n"));
         QTRY_VERIFY(!confirmation->property("visible").toBool());
 
         // Capability revoked while the dialog is open: Send once disables

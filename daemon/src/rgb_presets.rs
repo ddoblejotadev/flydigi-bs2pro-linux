@@ -168,6 +168,35 @@ fn kt(p: &Preset, e: usize, t: usize) -> [Rgb; 10] {
     })
 }
 
+/// Official per-effect defaults recovered from the service mapper
+/// (`GetDefaultRgbConfig` / `InitializeAllEffectConfigs`): six LEDs.
+/// Speeds are proto units (LoopTime = speed/10 in the conversion).
+pub fn default_preset(effect: Effect) -> Preset {
+    let rgb = |red: u8, green: u8, blue: u8| Rgb { red, green, blue };
+    let (colors, brightness, speed) = match effect {
+        Effect::Off => (vec![BLACK], 0, 0),
+        Effect::StaticSingle => (vec![rgb(0, 116, 255)], 80, 0),
+        Effect::Breathing => (vec![rgb(255, 255, 255)], 70, 30),
+        Effect::Wave => (vec![rgb(0, 116, 255)], 80, 50),
+        Effect::Rainbow => (vec![rgb(255, 0, 0)], 80, 50),
+        Effect::Flash => (vec![rgb(255, 255, 255)], 80, 50),
+        Effect::Streaming => (vec![rgb(255, 0, 0)], 80, 50),
+        Effect::StaticMulti => {
+            (vec![rgb(255, 0, 0), rgb(0, 255, 0), rgb(0, 0, 255)], 80, 0)
+        }
+        Effect::Rotation => {
+            (vec![rgb(255, 0, 0), rgb(0, 255, 0), rgb(0, 0, 255)], 80, 50)
+        }
+    };
+    Preset {
+        effect,
+        brightness,
+        speed,
+        led_count: 6,
+        colors,
+    }
+}
+
 /// Builds the firmware serialization `[Version(0,2), LoopStart=0, LoopEnd,
 /// (11 - LoopTime) as u1, LightScale, ...RGB triplets]` exactly as
 /// CoolerSdk `SerializeRgbConfig` writes it from the service conversion
@@ -327,6 +356,43 @@ mod tests {
                 "{effect:?}"
             );
         }
+    }
+    #[test]
+    fn official_defaults_per_effect() {
+        // CoolerDataMapper GetDefaultRgbConfig / InitializeAllEffectConfigs.
+        let statik = default_preset(Effect::StaticSingle);
+        assert_eq!((statik.brightness, statik.speed, statik.led_count), (80, 0, 6));
+        assert_eq!(
+            statik.colors,
+            [Rgb {
+                red: 0,
+                green: 116,
+                blue: 255
+            }]
+        );
+        let breathing = default_preset(Effect::Breathing);
+        assert_eq!((breathing.brightness, breathing.speed), (70, 30));
+        let wave = default_preset(Effect::Wave);
+        assert_eq!((wave.brightness, wave.speed), (80, 50));
+        assert_eq!(
+            wave.colors,
+            [Rgb {
+                red: 0,
+                green: 116,
+                blue: 255
+            }]
+        );
+        let flash = default_preset(Effect::Flash);
+        assert_eq!(flash.speed, 50);
+        assert_eq!(flash.colors.len(), 1);
+        let multi = default_preset(Effect::StaticMulti);
+        assert_eq!(multi.colors.len(), 3);
+        assert_eq!(multi.speed, 0);
+        let rotation = default_preset(Effect::Rotation);
+        assert_eq!(rotation.colors.len(), 3);
+        assert_eq!(rotation.speed, 50);
+        assert_eq!(default_preset(Effect::Rainbow).speed, 50);
+        assert_eq!(default_preset(Effect::Streaming).speed, 50);
     }
     #[test]
     fn firmware_header_matches_cooler_sdk_serialization() {

@@ -733,6 +733,36 @@ Rectangle {
             spacing: 8
 
             Text {
+                text: "Speed"
+                color: Theme.muted
+                font.family: Theme.ui
+                font.pixelSize: 12
+            }
+
+            Slider {
+                objectName: "rgbEffectSpeed"
+                Layout.fillWidth: true
+                from: 1
+                to: 100
+                value: backend.rgbEffectSpeed
+                enabled: backend.connected && backend.experimentalRgbEffects
+                Accessible.name: "RGB preset speed"
+                onMoved: backend.setRgbEffectSpeed(Math.round(value))
+            }
+
+            Text {
+                text: Math.round(backend.rgbEffectSpeed) + "%"
+                color: Theme.muted
+                font.family: Theme.ui
+                font.pixelSize: 12
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Text {
                 Layout.fillWidth: true
                 text: !backend.experimentalRgbEffects
                       ? "Connect over USB to enable RGB presets."

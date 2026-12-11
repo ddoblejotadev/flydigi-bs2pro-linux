@@ -558,17 +558,39 @@ fn handle_connection_with_features(
                             continue;
                         }
                     };
-                    let preset = Preset {
-                        effect,
-                        brightness: 50,
-                        speed: 500,
-                        led_count: 6,
-                        colors: vec![Rgb {
-                            red: 255,
-                            green: 255,
-                            blue: 255,
-                        }],
-                    };
+                    let mut preset =
+                        flydigi_bs2pro_linux_daemon::rgb_presets::default_preset(effect);
+                    let lighting = request.get("lighting");
+                    if let Some(speed) = lighting
+                        .and_then(|value| value.get("speed"))
+                        .and_then(serde_json::Value::as_u64)
+                    {
+                        preset.speed = speed.min(2550) as u32;
+                    }
+                    if let Some(brightness) = lighting
+                        .and_then(|value| value.get("brightness"))
+                        .and_then(serde_json::Value::as_u64)
+                    {
+                        preset.brightness = brightness.min(100) as u8;
+                    }
+                    if let Some(colors) = lighting
+                        .and_then(|value| value.get("colors"))
+                        .and_then(serde_json::Value::as_array)
+                    {
+                        let parsed: Vec<Rgb> = colors
+                            .iter()
+                            .filter_map(|color| {
+                                Some(Rgb {
+                                    red: color.get("r")?.as_u64()?.min(255) as u8,
+                                    green: color.get("g")?.as_u64()?.min(255) as u8,
+                                    blue: color.get("b")?.as_u64()?.min(255) as u8,
+                                })
+                            })
+                            .collect();
+                        if !parsed.is_empty() {
+                            preset.colors = parsed;
+                        }
+                    }
                     let buffer = flydigi_bs2pro_linux_daemon::rgb_presets::encode(&preset);
                     if buffer.len() != 186 {
                         write_json(
@@ -965,18 +987,51 @@ mod tests {
             panic!("effect was not routed through Owner")
         };
         assert_eq!(preset.led_count, 6);
-        assert_eq!((preset.brightness, preset.speed), (50, 500));
+        // Official Rainbow defaults (GetDefaultRgbConfig), not white/500.
+        assert_eq!((preset.brightness, preset.speed), (80, 50));
         assert_eq!(
             preset.colors,
             [Rgb {
                 red: 255,
-                green: 255,
-                blue: 255
+                green: 0,
+                blue: 0
             }]
         );
         assert_eq!(
             flydigi_bs2pro_linux_daemon::rgb_presets::encode(preset).len(),
             186
+        );
+    }
+
+    #[test]
+    fn effect_request_speed_brightness_and_colors_override_defaults() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let owner = Arc::new(Owner::start(
+            FakeBackend::new(events.clone()),
+            8,
+            Duration::from_secs(10),
+        ));
+        let response = ipc_feature(
+            owner,
+            r#"{"request":"set_lighting","lighting":{"mode":{"mode":"effect"},"effect":"Breathing","speed":200,"brightness":60,"colors":[{"r":1,"g":2,"b":3}]},"experimental":true}"#,
+            false,
+        );
+        assert_eq!(response["reply"], "ok", "{response}");
+        let events = events.lock().unwrap();
+        let Operation::RgbEffect(preset) =
+            events.iter().find(|op| matches!(op, Operation::RgbEffect(_))).unwrap()
+        else {
+            panic!("effect was not routed through Owner")
+        };
+        assert_eq!(preset.effect, Effect::Breathing);
+        assert_eq!((preset.brightness, preset.speed), (60, 200));
+        assert_eq!(
+            preset.colors,
+            [Rgb {
+                red: 1,
+                green: 2,
+                blue: 3
+            }]
         );
     }
 
@@ -1075,13 +1130,13 @@ mod tests {
             *events.lock().unwrap(),
             [Operation::RgbEffect(Preset {
                 effect: Effect::Rainbow,
-                brightness: 50,
-                speed: 500,
+                brightness: 80,
+                speed: 50,
                 led_count: 6,
                 colors: vec![Rgb {
                     red: 255,
-                    green: 255,
-                    blue: 255
+                    green: 0,
+                    blue: 0
                 }],
             })]
         );

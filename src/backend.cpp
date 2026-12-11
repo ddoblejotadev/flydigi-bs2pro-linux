@@ -330,6 +330,15 @@ void Backend::setLightEffect(int effect)
     pushLighting();
 }
 
+void Backend::setRgbEffectSpeed(int percent)
+{
+    const int clamped = qBound(1, percent, 100);
+    if (clamped == m_rgbEffectSpeed)
+        return;
+    m_rgbEffectSpeed = clamped;
+    emit changed();
+}
+
 bool Backend::sendExperimentalRgbEffect(const QString &effect)
 {
     static const QSet<QString> effects{
@@ -339,10 +348,15 @@ bool Backend::sendExperimentalRgbEffect(const QString &effect)
     if (!m_connected || !m_experimentalRgbEffects || !effects.contains(effect)
         || m_command.state() != QLocalSocket::ConnectedState)
         return false;
+    // The slider is a percent (100 = fastest). Firmware LoopTime acts as
+    // frame delay (official defaults sit at proto speed 30-50), so map
+    // percent inversely to the proto speed the daemon converts /10.
+    const int protoSpeed = (101 - m_rgbEffectSpeed) * 10;
     send(QJsonObject{{QStringLiteral("request"), QStringLiteral("set_lighting")},
         {QStringLiteral("lighting"), QJsonObject{
             {QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("effect")}}},
-            {QStringLiteral("effect"), effect}}},
+            {QStringLiteral("effect"), effect},
+            {QStringLiteral("speed"), protoSpeed}}},
         {QStringLiteral("experimental"), true}});
     return true;
 }
