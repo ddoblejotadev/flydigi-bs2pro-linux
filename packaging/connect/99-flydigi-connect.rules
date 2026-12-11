@@ -1,0 +1,3 @@
+# BS2 Pro (USB cable or Bluetooth) enumerated as hidraw -> offer launch.
+# Event-driven only: udev fires this once per device add, nothing polls.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="1002", ACTION=="add", RUN+="/usr/local/bin/flydigi-connect-notify.sh"
