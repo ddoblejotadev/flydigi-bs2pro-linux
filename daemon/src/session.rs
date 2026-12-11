@@ -129,20 +129,23 @@ impl Session {
     /// Wake the device by sending SetStandby(Off) if it appears asleep.
     /// Requires a writable handle; caller must open with writable=true.
     pub fn wake(&mut self) -> io::Result<()> {
-        // A responsive, awake device needs no wake write — and skipping
-        // it preserves a user-configured standby mode (0x0D with value 0
-        // would reset it to Off on every poll). Only an unresponsive or
-        // asleep device gets the wake command.
+        // Always send the 0x0D write: it is the keepalive that stops the
+        // device USB-suspending between polls. The payload echoes the
+        // standby mode the device itself just reported, so keepalive
+        // never clobbers a user-configured Delayed/Instant back to Off;
+        // only a device that did not answer at all gets the Off wake.
         let before = self.status();
-        if before.connected && before.asleep == Some(false) {
-            return Ok(());
-        }
-        // Send SetStandby(Off) = 0x0D with value 0
-        let report = match self.device.transport() {
-            Transport::Bluetooth => vec![0x02, 0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
-            Transport::Usb => vec![0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
-        };
-        // Pad to report length
+        let mode = standby_mode_byte(before.standby);
+        let report = crate::command::encode_set_standby(self.device.transport(), mode)
+            .map(|reports| reports.into_iter().next().map(|r| r.bytes))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                match self.device.transport() {
+                    Transport::Bluetooth => vec![0x02, 0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
+                    Transport::Usb => vec![0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
+                }
+            });
         let mut padded = report;
         padded.resize(
             if self.device.transport() == Transport::Bluetooth { 25 } else { 31 },
@@ -477,6 +480,16 @@ where
 
 fn finish_command(session: &mut Session, reports: &[Report]) -> Result<StatusResponse, String> {
     finish_command_with(session, reports, |status| status.connected)
+}
+
+/// Map a reported standby mode back to its 0x0D payload byte; unknown or
+/// unreported modes wake as Off.
+fn standby_mode_byte(standby: Option<&str>) -> u8 {
+    match standby {
+        Some("instant") => 1,
+        Some("delayed") => 2,
+        _ => 0,
+    }
 }
 
 pub fn execute_set_gear(gear: crate::command::Gear, rpm: u16) -> Result<StatusResponse, String> {
@@ -818,6 +831,15 @@ mod tests {
         assert!(ack_is_positive(0x23, &[3]));
         assert!(!ack_is_positive(0x21, &[3]));
         assert!(!ack_is_positive(0x23, &[2]));
+    }
+
+    #[test]
+    fn standby_mode_byte_maps_reported_modes() {
+        assert_eq!(standby_mode_byte(Some("off")), 0);
+        assert_eq!(standby_mode_byte(Some("instant")), 1);
+        assert_eq!(standby_mode_byte(Some("delayed")), 2);
+        assert_eq!(standby_mode_byte(Some("unknown")), 0);
+        assert_eq!(standby_mode_byte(None), 0);
     }
 
     #[test]
