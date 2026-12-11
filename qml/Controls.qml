@@ -15,50 +15,6 @@ Rectangle {
 
     implicitHeight: content.implicitHeight + 44
 
-    // Symbolic daemon effect name; the preset cards below set this.
-    property string selectedRgbEffect: "Rainbow"
-
-    Dialog {
-        id: rgbConfirmation
-        objectName: "rgbEffectConfirmation"
-        parent: Overlay.overlay
-        x: Math.round((parent.width - width) / 2)
-        y: Math.round((parent.height - height) / 2)
-        width: Math.min(420, parent ? parent.width - 24 : 420)
-        height: 240
-        modal: true
-        dim: true
-        title: "Experimental lighting effect"
-        property string feedback: ""
-        onOpened: feedback = ""
-        footer: RowLayout {
-            Button { text: "Cancel"; onClicked: rgbConfirmation.close() }
-            Item { Layout.fillWidth: true }
-            Button {
-                objectName: "rgbEffectConfirm"
-                text: "Send once"
-                enabled: backend.connected && backend.experimentalRgbEffects
-                onClicked: {
-                    if (!backend.connected || !backend.experimentalRgbEffects) {
-                        rgbConfirmation.feedback = "Not sent: experimental lighting is unavailable."
-                        return;
-                    }
-                    if (backend.sendExperimentalRgbEffect(card.selectedRgbEffect))
-                        rgbConfirmation.close();
-                    else
-                        rgbConfirmation.feedback = "Not sent: the effect request was rejected.";
-                }
-            }
-        }
-        contentItem: Label {
-            text: rgbConfirmation.feedback.length > 0
-                ? rgbConfirmation.feedback
-                : (!backend.connected || !backend.experimentalRgbEffects
-                    ? "Not sent: experimental lighting is unavailable. Send once is disabled. Cancel or press Escape to close."
-                    : "This upload replaces the strip lighting stored on the device. The daemon checks fan mode and speed after the upload and restores the previous cooling mode if the device changed it; a brief dip may still happen and the effect has no readback. Send this effect once?")
-            wrapMode: Text.WordWrap
-        }
-    }
 
     // The editor seeds from the locally saved curve when one exists. Daemon
     // readback still has no verified Custom index, so points are never inferred
@@ -556,7 +512,7 @@ Rectangle {
             Item { Layout.fillWidth: true }
 
             Text {
-                text: "STRIP POWER"
+                text: "RGB POWER"
                 color: Theme.muted
                 font.family: Theme.ui
                 font.pixelSize: 12
@@ -566,147 +522,61 @@ Rectangle {
 
         Text {
             Layout.fillWidth: true
-            text: "Strip power is confirmed by daemon status. The daemon preserves your fan mode: if the strip command changes it, the previous cooling mode is restored and verified. Effects below are sent only when you press Send effect…"
+            text: "RGB power is confirmed by daemon status. The daemon preserves your fan mode: if the RGB command changes it, the previous cooling mode is restored and verified. Animated presets were trialled on the BS2 Pro and produced no visible change, so they are not included in this app."
             color: Theme.muted
             font.family: Theme.ui
             font.pixelSize: 12
             wrapMode: Text.WordWrap
         }
 
-        Switch {
-            objectName: "stripSwitch"
-            Layout.alignment: Qt.AlignRight
-            text: checked ? "Strip on" : "Strip off"
-            checked: backend.stripOn
-            enabled: backend.connected
-            Accessible.name: "Lighting strip"
-            Accessible.description: "Turns the lighting strip on or off with device readback, preserving the fan cooling mode."
-            onClicked: backend.setStrip(checked)
-            ToolTip.visible: hovered
-            ToolTip.text: "Strip power is confirmed by device readback. Fan mode is preserved."
-        }
-
-        Text {
-            text: "RGB PRESET"
-            color: Theme.muted
-            font.family: Theme.ui
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
-            font.letterSpacing: 1
-        }
-
-        // Each card shows the strip's six LEDs lit the way the effect
-        // drives them, in the same pill language as the standby selector.
-        GridLayout {
-            Layout.fillWidth: true
-            columns: 4
-            columnSpacing: 8
-            rowSpacing: 8
-
-            Repeater {
-                model: [
-                    { name: "StaticSingle", label: "Static", leds: ["#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0"] },
-                    { name: "Breathing", label: "Breathing", leds: ["#1D4E63", "#2E7FA3", "#57B8DC", "#57B8DC", "#2E7FA3", "#1D4E63"] },
-                    { name: "Wave", label: "Wave", leds: ["#2563EB", "#0EA5E9", "#22D3EE", "#34D399", "#A3E635", "#FACC15"] },
-                    { name: "Rainbow", label: "Rainbow", leds: ["#EF4444", "#F97316", "#FACC15", "#22C55E", "#3B82F6", "#8B5CF6"] },
-                    { name: "Flash", label: "Flash", leds: ["#FFFFFF", "#CFFAFE", "#FFFFFF", "#CFFAFE", "#FFFFFF", "#CFFAFE"] },
-                    { name: "Streaming", label: "Streaming", leds: ["#3B82F6", "#0B2F47", "#3B82F6", "#0B2F47", "#22D3EE", "#0B2F47"] },
-                    { name: "StaticMulti", label: "Multi-color", leds: ["#EF4444", "#22D3EE", "#FACC15", "#EC4899", "#22C55E", "#3B82F6"] },
-                    { name: "Rotation", label: "Rotation", leds: ["#8B5CF6", "#EF4444", "#F97316", "#FACC15", "#22C55E", "#3B82F6"] }
-                ]
-
-                delegate: Rectangle {
-                    required property var modelData
-
-                    readonly property bool selected: card.selectedRgbEffect === modelData.name
-                    readonly property bool presetsEnabled: backend.connected && backend.experimentalRgbEffects
-
-                    objectName: "rgbPreset_" + modelData.name
-                    Layout.fillWidth: true
-                    height: 60
-                    radius: 12
-                    enabled: presetsEnabled
-                    opacity: enabled ? 1 : 0.45
-                    color: selected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
-                                    : (mouseArea.containsMouse ? Theme.surfaceHi : "transparent")
-                    border.width: selected || activeFocus ? 2 : 1
-                    border.color: selected || activeFocus
-                                  ? Theme.accent : Theme.line
-                    activeFocusOnTab: enabled
-                    Accessible.role: Accessible.Button
-                    Accessible.name: modelData.label
-                    Accessible.description: "RGB preset " + modelData.label
-
-                    Keys.onReturnPressed: card.selectedRgbEffect = modelData.name
-                    Keys.onEnterPressed: card.selectedRgbEffect = modelData.name
-
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        spacing: 5
-
-                        RowLayout {
-                            Layout.alignment: Qt.AlignHCenter
-                            spacing: 4
-
-                            Repeater {
-                                model: parent.parent.parent.modelData.leds
-
-                                delegate: Rectangle {
-                                    required property var modelData
-
-                                    width: 13
-                                    height: 13
-                                    radius: 6.5
-                                    color: modelData
-                                    border.width: 1
-                                    border.color: Qt.rgba(0, 0, 0, 0.35)
-                                }
-                            }
-                        }
-
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: parent.parent.modelData.label
-                            color: parent.parent.selected ? Theme.accent : Theme.muted
-                            font.family: Theme.ui
-                            font.pixelSize: 12
-                        }
-                    }
-
-                    MouseArea {
-                        id: mouseArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: card.selectedRgbEffect = parent.modelData.name
-                    }
-                }
-            }
-        }
-
         RowLayout {
-            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignRight
             spacing: 8
 
             Text {
-                Layout.fillWidth: true
-                text: !backend.experimentalRgbEffects
-                      ? "Connect over USB to enable RGB presets."
-                      : (backend.transport === "bluetooth"
-                         ? "Effects upload over USB only; on Bluetooth the daemon rejects the upload without touching the fan."
-                         : "Your fan mode is preserved when an effect is sent.")
+                objectName: "stripSwitchLabel"
+                text: backend.stripOn ? "RGB on" : "RGB off"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 12
-                wrapMode: Text.WordWrap
+                font.pixelSize: 13
             }
 
-            Button {
-                objectName: "rgbEffectSend"
-                text: "Send effect…"
-                Accessible.name: "Send RGB preset"
-                enabled: backend.connected && backend.experimentalRgbEffects
-                onClicked: rgbConfirmation.open()
+            Rectangle {
+                objectName: "stripSwitch"
+                width: 44
+                height: 24
+                radius: 12
+                enabled: backend.connected
+                opacity: enabled ? 1 : 0.45
+                color: backend.stripOn ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.35) : Theme.surfaceHi
+                border.width: 1
+                border.color: backend.stripOn ? Theme.accent : Theme.line
+                activeFocusOnTab: enabled
+                Accessible.role: Accessible.Button
+                Accessible.name: "RGB strip power"
+                Accessible.description: "Turns the RGB strip on or off with device readback, preserving the fan cooling mode."
+
+                Rectangle {
+                    width: 16
+                    height: 16
+                    radius: 8
+                    y: 4
+                    x: backend.stripOn ? parent.width - width - 4 : 4
+                    color: backend.stripOn ? Theme.accent : Theme.muted
+
+                    Behavior on x {
+                        NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: backend.setStrip(!backend.stripOn)
+                }
+
+                Keys.onSpacePressed: backend.setStrip(!backend.stripOn)
+                Keys.onReturnPressed: backend.setStrip(!backend.stripOn)
             }
         }
 

@@ -192,96 +192,57 @@ private slots:
         auto *toggle = item("stripSwitch");
         QVERIFY(toggle);
         QVERIFY(toggle->isEnabled());
-        QVERIFY(toggle->property("checked").toBool());
-        QCOMPARE(toggle->property("text").toString(), QString("Strip on"));
+        QVERIFY(backend->stripOn());
+        QCOMPARE(item("stripSwitchLabel")->property("text").toString(), QString("RGB on"));
         click("stripSwitch");
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":65,\"indicators\":false,\"mode\":{\"mode\":\"off\"}},\"request\":\"set_lighting\"}\n"));
-        QVERIFY(!toggle->property("checked").toBool());
-        QCOMPARE(toggle->property("text").toString(), QString("Strip off"));
+        QVERIFY(!backend->stripOn());
+        QCOMPARE(item("stripSwitchLabel")->property("text").toString(), QString("RGB off"));
         click("stripSwitch");
         QTRY_COMPARE(requests.size(), 2);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":65,\"indicators\":false,\"mode\":{\"color\":{\"b\":86,\"g\":52,\"r\":18},\"mode\":\"static\"}},\"request\":\"set_lighting\"}\n"));
-        QVERIFY(toggle->property("checked").toBool());
-        // Readback must still update the binding after user interaction.
+        QVERIFY(backend->stripOn());
+        // Rapid triple press must not stick or snap back: backend state
+        // flips synchronously per click and the debounce sends one request.
+        click("stripSwitch");
+        click("stripSwitch");
+        click("stripSwitch");
+        QTRY_COMPARE(requests.size(), 3);
+        QCOMPARE(requests.last(), QByteArray(
+            "{\"lighting\":{\"brightness\":65,\"indicators\":false,\"mode\":{\"mode\":\"off\"}},\"request\":\"set_lighting\"}\n"));
+        QVERIFY(!backend->stripOn());
+        // Readback must still update the toggle after user interaction.
         for (const auto &mode : {QString("off"), QString("effect"), QString("static"), QString("off")}) {
             report({{"reply", "status"}, {"connected", true}, {"lighting", QJsonObject{
                 {"mode", QJsonObject{{"mode", mode}}}}}});
-            QCOMPARE(toggle->property("checked").toBool(), mode != "off");
-            QCOMPARE(toggle->property("text").toString(), mode != "off"
-                ? QString("Strip on") : QString("Strip off"));
+            QCOMPARE(backend->stripOn(), mode != "off");
+            QCOMPARE(item("stripSwitchLabel")->property("text").toString(), mode != "off"
+                ? QString("RGB on") : QString("RGB off"));
         }
         QTest::qWait(200);
-        QCOMPARE(requests.size(), 2); // Readback never sends another request.
+        QCOMPARE(requests.size(), 3); // Readback never sends another request.
         QCOMPARE(backend->lightColor(), QString("#123456"));
         QCOMPARE(backend->lightBrightness(), 65);
         QVERIFY(!backend->lightIndicators());
     }
 
-    void experimentalEffectsRequireCapabilityAndConfirmation()
+    void experimentalPresetControlsAreRemoved()
     {
+        // The owner trialled preset sends on hardware: no visible effect.
+        // The preset cards, Send button and confirmation dialog are gone;
+        // only the working RGB power toggle remains.
         view->resize(640, 1200);
-        report({{"reply", "status"}, {"connected", true}});
-        QVERIFY(item("rgbPreset_Rainbow"));
-        QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
-        QVERIFY(!item("rgbEffectSend")->isEnabled());
-        QCOMPARE(requests.size(), 0);
-
-        // Capability on a USB cable: presets are integrated and selectable
-        // even while the device reports Smart/Auto cooling.
         report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
                 {"smart_mode", true}, {"fixed_gear", false}, {"transport", "cable"}});
         QVERIFY(backend->smartMode());
-        QVERIFY(item("rgbPreset_Rainbow")->isEnabled());
-        QVERIFY(item("rgbEffectSend")->isEnabled());
-        click("rgbPreset_Rainbow");
-        auto *confirmation = view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation"));
-        QVERIFY(confirmation);
-        click("rgbEffectSend");
-        QTRY_VERIFY(confirmation->property("visible").toBool());
-        QVERIFY(item("rgbEffectConfirm")->isEnabled());
-        auto *autoText = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
-        QVERIFY(autoText);
-        QVERIFY(!autoText->property("text").toString().contains("Auto cooling remains enabled"));
+        QVERIFY(!item("rgbEffectSend"));
+        QVERIFY(!item("rgbPreset_Rainbow"));
+        QVERIFY(!view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation")));
+        QVERIFY(item("stripSwitch"));
         QVERIFY(requests.isEmpty());
-        auto *confirmButton = qobject_cast<QQuickItem *>(
-            view->findChild<QObject *>(QStringLiteral("rgbEffectConfirm")));
-        QVERIFY(confirmButton);
-        const auto position = confirmButton->mapToScene(
-            QPointF(confirmButton->width() / 2, confirmButton->height() / 2)).toPoint();
-        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
-        QTRY_COMPARE(requests.size(), 1);
-        QCOMPARE(requests.last(), QByteArray(
-            "{\"experimental\":true,\"lighting\":{\"effect\":\"Rainbow\",\"mode\":{\"mode\":\"effect\"}},\"request\":\"set_lighting\"}\n"));
-        QTRY_VERIFY(!confirmation->property("visible").toBool());
-
-        // Capability revoked while the dialog is open: Send once disables
-        // and explains, and restoring capability never sends by itself.
-        click("rgbEffectSend");
-        QTRY_VERIFY(confirmation->property("visible").toBool());
-        report({{"reply", "status"}, {"connected", true}}); // Missing capability revokes the gate.
-        QVERIFY(!backend->experimentalRgbEffects());
-        QVERIFY(confirmation->property("visible").toBool());
-        QVERIFY(!item("rgbEffectConfirm")->isEnabled());
-        auto *confirmationText = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
-        QVERIFY(confirmationText);
-        QVERIFY(confirmationText->property("text").toString().contains("Not sent: experimental lighting is unavailable."));
-        QCOMPARE(requests.size(), 1);
-        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
-        QVERIFY(confirmation->property("visible").toBool());
-        QVERIFY(item("rgbEffectConfirm")->isEnabled());
-        QCOMPARE(requests.size(), 1); // Restoring capability never auto-sends.
-        QTest::keyClick(view.get(), Qt::Key_Escape);
-        QTRY_VERIFY(!confirmation->property("visible").toBool());
-        QCOMPARE(requests.size(), 1);
-
-        report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
-        QVERIFY(!backend->experimentalRgbEffects());
-        QVERIFY(!item("rgbEffectSend")->isEnabled());
-        QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
-        QCOMPARE(requests.size(), 1);
     }
 
     void unsupportedLightingModesAreHidden()
@@ -294,7 +255,7 @@ private slots:
         QVERIFY(!item("lightMode_off"));
         QVERIFY(!item("lightMode_static"));
         QVERIFY(!item("lightMode_effect"));
-        QVERIFY(!toggle->property("checked").toBool());
+        QVERIFY(!backend->stripOn());
         QCOMPARE(requests.size(), 0);
     }
 
@@ -311,12 +272,12 @@ private slots:
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":100,\"indicators\":true,\"mode\":{\"color\":{\"b\":238,\"g\":211,\"r\":34},\"mode\":\"static\"}},\"request\":\"set_lighting\"}\n"));
-        QVERIFY(toggle->property("checked").toBool());
+        QVERIFY(backend->stripOn());
         QTest::keyClick(view.get(), Qt::Key_Space);
         QTRY_COMPARE(requests.size(), 2);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":100,\"indicators\":true,\"mode\":{\"mode\":\"off\"}},\"request\":\"set_lighting\"}\n"));
-        QVERIFY(!toggle->property("checked").toBool());
+        QVERIFY(!backend->stripOn());
         report({{"reply", "status"}, {"connected", false}});
         QVERIFY(!toggle->isEnabled());
         QSignalSpy changed(backend.get(), &Backend::changed);
@@ -327,7 +288,7 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(requests.size(), 2);
         QCOMPARE(changed.count(), 0);
-        QVERIFY(!toggle->property("checked").toBool());
+        QVERIFY(!backend->stripOn());
         QCOMPARE(backend->lightMode(), QString("off"));
         QCOMPARE(backend->lightColor(), QString("#22D3EE"));
         QCOMPARE(backend->lightBrightness(), 100);

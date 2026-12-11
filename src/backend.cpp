@@ -131,12 +131,10 @@ Backend::Backend(QObject *parent)
 
     connect(&m_command, &QLocalSocket::disconnected, this, [this] {
         m_connected = false;
-        m_experimentalRgbEffects = false;
         emit changed();
     });
     connect(&m_stream, &QLocalSocket::disconnected, this, [this] {
         m_connected = false;
-        m_experimentalRgbEffects = false;
         emit changed();
     });
 
@@ -149,12 +147,10 @@ Backend::Backend(QObject *parent)
 
     connect(&m_command, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
         m_connected = false;
-        m_experimentalRgbEffects = false;
         emit changed();
     });
     connect(&m_stream, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
         m_connected = false;
-        m_experimentalRgbEffects = false;
         emit changed();
     });
 }
@@ -330,23 +326,6 @@ void Backend::setLightEffect(int effect)
     pushLighting();
 }
 
-bool Backend::sendExperimentalRgbEffect(const QString &effect)
-{
-    static const QSet<QString> effects{
-        QStringLiteral("StaticSingle"), QStringLiteral("Breathing"), QStringLiteral("Wave"),
-        QStringLiteral("Rainbow"), QStringLiteral("Flash"), QStringLiteral("Streaming"),
-        QStringLiteral("StaticMulti"), QStringLiteral("Rotation")};
-    if (!m_connected || !m_experimentalRgbEffects || !effects.contains(effect)
-        || m_command.state() != QLocalSocket::ConnectedState)
-        return false;
-    send(QJsonObject{{QStringLiteral("request"), QStringLiteral("set_lighting")},
-        {QStringLiteral("lighting"), QJsonObject{
-            {QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("effect")}}},
-            {QStringLiteral("effect"), effect}}},
-        {QStringLiteral("experimental"), true}});
-    return true;
-}
-
 void Backend::setLightBrightness(int percent)
 {
     const int clamped = qBound(0, percent, 100);
@@ -470,8 +449,6 @@ void Backend::dispatch(const QByteArray &line)
 void Backend::applyStatus(const QJsonObject &status)
 {
     m_connected = status.value(QStringLiteral("connected")).toBool(false);
-    m_experimentalRgbEffects = m_connected
-        && status.value(QStringLiteral("experimental_rgb_effects")).toBool(false);
     m_model = status.value(QStringLiteral("model")).toString();
     m_currentRpm = status.value(QStringLiteral("current_rpm")).toInt(0);
     m_targetRpm = status.value(QStringLiteral("target_rpm")).toInt(0);
