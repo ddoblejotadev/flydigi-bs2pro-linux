@@ -72,8 +72,6 @@ struct HardwareBackend {
     /// Serialized curve policy the controller last ticked with; a change
     /// resets the controller so the new curve applies immediately.
     active_policy: Option<String>,
-    /// Last standby mode reported by the device ("off"/"instant"/"delayed").
-    standby: Option<String>,
 }
 
 fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
@@ -84,12 +82,12 @@ fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
         && status.current_rpm.unwrap_or(0) > 0
 }
 
-fn auto_tick_connection(status: &StatusResponse) -> Result<bool, String> {
-    if status.connected {
-        Ok(true)
-    } else {
-        Err("device disconnected during Auto cooling tick".into())
-    }
+/// Whether a tick may proceed. A disconnected device (USB drop, reboot,
+/// standby sleep) pauses Auto instead of failing it: ticks resume when
+/// the device reappears, and only connected-but-failing ticks count
+/// toward the failure bound in the Owner.
+fn auto_tick_connection(status: &StatusResponse) -> bool {
+    status.connected
 }
 
 fn rgb_cooling_confirmed(status: &StatusResponse) -> bool {
@@ -104,13 +102,6 @@ fn rgb_cooling_confirmed(status: &StatusResponse) -> bool {
 /// realtime/manual mode, so a positive-RPM realtime state is a valid
 /// ticking state; requiring fixed gear here forced a Standard-gear
 /// recovery on every tick that set a manual target.
-/// With standby delayed/instant the firmware may legitimately sleep
-/// between polls; a disconnected tick then means "asleep", not failure,
-/// and must not count toward killing Auto.
-fn tick_skip_asleep(standby: Option<&str>, connected: bool) -> bool {
-    !connected && matches!(standby, Some("delayed") | Some("instant"))
-}
-
 fn tick_cooling_confirmed(status: &StatusResponse) -> bool {
     status.connected
         && status.target_rpm.unwrap_or(0) > 0
@@ -139,7 +130,6 @@ impl HardwareBackend {
             controller: ControllerState::default(),
             strip_on: None,
             active_policy: None,
-            standby: None,
         }
     }
 
@@ -192,9 +182,6 @@ impl Backend for HardwareBackend {
                 if self.strip_on.is_some() {
                     status.strip_on = self.strip_on;
                 }
-                if let Some(standby) = status.standby {
-                    self.standby = Some(standby.to_string());
-                }
                 status
             }
             Operation::Gear(index, rpm) => {
@@ -229,9 +216,7 @@ impl Backend for HardwareBackend {
                         "standby mode must be off, instant, or delayed".into(),
                     ));
                 }
-                let status = execute_set_standby(mode).map_err(failed)?;
-                self.standby = status.standby.map(str::to_string);
-                status
+                execute_set_standby(mode).map_err(failed)?
             }
             Operation::Recover => {
                 return Err(ExecuteError::NotSent(
@@ -255,13 +240,7 @@ impl Backend for HardwareBackend {
         let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
         let temperature = flydigi_bs2pro_linux_daemon::sensors::primary_temperature(&readings);
         let status = wake_and_status();
-        if let Some(standby) = status.standby {
-            self.standby = Some(standby.to_string());
-        }
-        if tick_skip_asleep(self.standby.as_deref(), status.connected) {
-            return Ok(());
-        }
-        if !auto_tick_connection(&status)? {
+        if !auto_tick_connection(&status) {
             return Ok(());
         }
         let status = if !tick_cooling_confirmed(&status) {
@@ -322,8 +301,21 @@ fn submit_status(owner: &Owner) -> Result<(serde_json::Value, bool), String> {
     if matches!(first, Err(SubmitError::Uncertain)) {
         // The owner has finished the uncertain operation. Only its verified
         // recovery may open the gate; never replay the earlier mutation.
-        submit_operation(owner, Operation::Recover)?;
-        submit_operation(owner, Operation::Status)
+        // If recovery fails right now (device momentarily unreachable),
+        // report a disconnected status instead of erroring every poll;
+        // the next poll retries recovery.
+        match submit_operation(owner, Operation::Recover) {
+            Ok(_) => submit_operation(owner, Operation::Status),
+            Err(_) => {
+                let disconnected =
+                    flydigi_bs2pro_linux_daemon::session::StatusResponse::disconnected();
+                Ok((
+                    serde_json::to_value(disconnected)
+                        .unwrap_or_else(|_| serde_json::json!({"reply":"status","connected":false})),
+                    false,
+                ))
+            }
+        }
     } else {
         decode_operation(first)
     }
@@ -892,7 +884,7 @@ mod tests {
     use super::{
         auto_tick_connection, bind_listener, cooling_recovery_confirmed, default_socket_in,
         handle_connection_with_features, policy_changed, rgb_cooling_confirmed,
-        tick_cooling_confirmed, tick_skip_asleep, timeout_for_operation, Backend,
+        tick_cooling_confirmed, timeout_for_operation, Backend,
         DaemonError, Effect, ExecuteError, HardwareBackend, Operation, Owner, Preset, Rgb,
     };
     use flydigi_bs2pro_linux_daemon::session::StatusResponse;
@@ -1444,20 +1436,13 @@ mod tests {
     }
 
     #[test]
-    fn tick_skip_asleep_only_for_sleep_capable_standby_modes() {
-        assert!(tick_skip_asleep(Some("delayed"), false));
-        assert!(tick_skip_asleep(Some("instant"), false));
-        assert!(!tick_skip_asleep(Some("off"), false));
-        assert!(!tick_skip_asleep(None, false));
-        assert!(!tick_skip_asleep(Some("delayed"), true));
-    }
-
-    #[test]
-    fn disconnected_auto_tick_is_a_failure_not_a_successful_noop() {
+    fn disconnected_auto_tick_pauses_instead_of_failing() {
+        // A transient disconnect (USB drop, standby sleep) pauses Auto;
+        // it must not count toward the Owner's failure bound.
         let mut status = StatusResponse::disconnected();
-        assert!(auto_tick_connection(&status).is_err());
+        assert!(!auto_tick_connection(&status));
         status.connected = true;
-        assert_eq!(auto_tick_connection(&status), Ok(true));
+        assert!(auto_tick_connection(&status));
     }
 
     #[test]

@@ -238,7 +238,14 @@ fn run<B: Backend>(
                     let _ = req.reply.send(Err(SubmitError::InsufficientTime));
                     continue;
                 }
-                if uncertain && req.operation != Operation::Recover {
+                // Automatic is a recovery route too: a user explicitly
+                // re-engaging Auto after a failure must not be rejected
+                // forever by the uncertain gate. A successful execute
+                // below clears uncertainty; failure reopens it.
+                if uncertain
+                    && req.operation != Operation::Recover
+                    && req.operation != Operation::Automatic
+                {
                     let _ = req.reply.send(Err(SubmitError::Uncertain));
                     continue;
                 }
@@ -277,6 +284,7 @@ fn run<B: Backend>(
                             auto = false;
                             backend.auto_state_changed(false);
                         } else if enabling_auto {
+                            uncertain = false;
                             backend.auto_state_changed(true);
                         }
                     }
@@ -673,6 +681,23 @@ mod tests {
             matches!(outcome, Outcome::Complete { host_auto: true, .. }),
             "Host Auto must survive transient tick failures: {outcome:?}"
         );
+    }
+
+    #[test]
+    fn automatic_request_recovers_from_startup_uncertainty() {
+        // A user clicking AUTO while the owner is uncertain (e.g. after a
+        // failed tick) must recover instead of being rejected forever:
+        // the pill flickering back to Manual was this gate.
+        let mut f = Fake::new();
+        f.startup_failure = true;
+        let o = Owner::start(f.clone(), 8, Duration::from_secs(10));
+        let outcome = submit(&o, Operation::Automatic).unwrap();
+        assert!(
+            matches!(outcome, Outcome::Complete { host_auto: true, .. }),
+            "Automatic must recover from uncertainty: {outcome:?}"
+        );
+        assert!(submit(&o, Operation::Status).is_ok());
+        assert!(f.events().iter().any(|e| e == "persist:true"));
     }
 
     #[test]
