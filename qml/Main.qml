@@ -188,8 +188,11 @@ Window {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.fillHeight: bodyLayout.columns === 2
-                    Layout.preferredHeight: bodyLayout.columns === 2 ? -1 : Math.max(280, Math.min(420, window.width * 0.6))
+                    // Hug the dial instead of stretching to the tall
+                    // controls column in two-column mode.
+                    Layout.fillHeight: false
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredHeight: bodyLayout.columns === 2 ? Math.max(300, Math.min(560, window.height * 0.72)) : Math.max(280, Math.min(420, window.width * 0.6))
                     Layout.minimumHeight: 260
                     radius: Theme.radius
                     color: Theme.surface
