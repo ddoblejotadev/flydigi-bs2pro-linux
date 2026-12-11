@@ -123,7 +123,11 @@ Rectangle {
         }
 
         Timer {
-            interval: Math.max(40, Math.min(1000, Math.round(9500 / Math.max(1, presetEditor.draftSpeed))))
+            objectName: "presetPreviewTimer"
+            // Frame duration tracks the firmware LoopTime for this speed
+            // percent (LoopTime = 101 - pct), ~80 ms per LoopTime unit, so
+            // the preview paces like the device instead of racing ahead.
+            interval: Math.max(40, Math.min(2000, (101 - presetEditor.draftSpeed) * 80))
             running: presetEditor.visible
             repeat: true
             onTriggered: {
@@ -160,6 +164,10 @@ Rectangle {
                                    ? presetEditor.previewColors[index] : "#000000"
                             border.width: 1
                             border.color: Qt.rgba(0, 0, 0, 0.35)
+
+                            Behavior on color {
+                                ColorAnimation { duration: 120 }
+                            }
                         }
                     }
                 }

@@ -331,9 +331,15 @@ private slots:
         QCOMPARE(requests.size(), 4);
 
         // Loop lengths follow the firmware conversion per effect.
+        backend->setRgbEffectSpeed(100);
         click("presetEdit_Rainbow");
         QTRY_VERIFY(editor->property("visible").toBool());
         QCOMPARE(editor->property("loopLength").toInt(), 7);
+        // Preview pace tracks the device LoopTime for the draft speed
+        // (100% here, set earlier): (101 - 100) * 80ms per frame.
+        auto *previewTimer = view->findChild<QObject *>(QStringLiteral("presetPreviewTimer"));
+        QVERIFY(previewTimer);
+        QCOMPARE(previewTimer->property("interval").toInt(), 80);
         QTest::keyClick(view.get(), Qt::Key_Escape);
         QTRY_VERIFY(!editor->property("visible").toBool());
         click("presetEdit_Breathing");
