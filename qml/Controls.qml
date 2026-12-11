@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import FlydigiSpace
 
 /// Everything that changes what the cooler does: the speed, the stored gears,
@@ -19,6 +20,286 @@ Rectangle {
     property string selectedRgbEffect: "Rainbow"
     property bool presetApplied: false
 
+
+    Dialog {
+        id: presetEditor
+        objectName: "presetEditorDialog"
+        parent: Overlay.overlay
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
+        width: Math.min(440, parent ? parent.width - 24 : 440)
+        modal: true
+        dim: true
+        title: "Edit preset"
+        property string effect: ""
+        property var draftColors: []
+        property var previewColors: []
+        property int previewSlot: 0
+        property int selectedChip: 0
+
+        function refreshPreview() {
+            previewColors = backend.presetPreviewFrame(effect, draftColors, previewSlot);
+        }
+
+        function openFor(name) {
+            effect = name;
+            draftColors = backend.presetColorList(name);
+            selectedChip = 0;
+            previewSlot = 0;
+            refreshPreview();
+            open();
+        }
+
+        Timer {
+            interval: Math.max(40, Math.min(1000, Math.round(9500 / Math.max(1, backend.rgbEffectSpeed))))
+            running: presetEditor.visible
+            repeat: true
+            onTriggered: {
+                presetEditor.previewSlot = (presetEditor.previewSlot + 1) % 10;
+                presetEditor.refreshPreview();
+            }
+        }
+
+        ColorDialog {
+            id: colorDialog
+
+            onAccepted: {
+                if (presetEditor.selectedChip >= 0
+                    && presetEditor.selectedChip < presetEditor.draftColors.length) {
+                    var updated = presetEditor.draftColors.slice();
+                    updated[presetEditor.selectedChip] = color.name().toUpperCase();
+                    presetEditor.draftColors = updated;
+                    presetEditor.refreshPreview();
+                }
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 64
+                radius: 12
+                color: Theme.bg
+                border.width: 1
+                border.color: Theme.line
+
+                RowLayout {
+                    anchors.centerIn: parent
+                    spacing: 10
+
+                    Repeater {
+                        model: 6
+
+                        delegate: Rectangle {
+                            required property int index
+
+                            width: 26
+                            height: 26
+                            radius: 13
+                            color: presetEditor.previewColors[index] !== undefined
+                                   ? presetEditor.previewColors[index] : "#000000"
+                            border.width: 1
+                            border.color: Qt.rgba(0, 0, 0, 0.35)
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Text {
+                    text: "Speed"
+                    color: Theme.muted
+                    font.family: Theme.ui
+                    font.pixelSize: 12
+                }
+
+                Slider {
+                    Layout.fillWidth: true
+                    from: 1
+                    to: 100
+                    value: backend.rgbEffectSpeed
+                    onMoved: backend.setRgbEffectSpeed(Math.round(value))
+                }
+
+                Text {
+                    text: Math.round(backend.rgbEffectSpeed) + "%"
+                    color: Theme.muted
+                    font.family: Theme.ui
+                    font.pixelSize: 12
+                }
+            }
+
+            Text {
+                text: "Color sequence"
+                color: Theme.muted
+                font.family: Theme.ui
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: presetEditor.draftColors
+
+                    delegate: Rectangle {
+                        required property var modelData
+                        required property int index
+
+                        width: 30
+                        height: 30
+                        radius: 15
+                        color: modelData
+                        border.width: presetEditor.selectedChip === index ? 2 : 1
+                        border.color: presetEditor.selectedChip === index ? Theme.accent : Theme.line
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                presetEditor.selectedChip = parent.index;
+                                colorDialog.currentColor = parent.modelData;
+                                colorDialog.open();
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    objectName: "presetEditorAdd"
+                    width: 30
+                    height: 30
+                    radius: 15
+                    color: "transparent"
+                    border.width: 1
+                    border.color: Theme.line
+                    visible: presetEditor.draftColors.length < 6
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "+"
+                        color: Theme.muted
+                        font.family: Theme.ui
+                        font.pixelSize: 16
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (presetEditor.draftColors.length < 6) {
+                                presetEditor.draftColors = presetEditor.draftColors.concat(["#FFFFFF"]);
+                                presetEditor.selectedChip = presetEditor.draftColors.length - 1;
+                                presetEditor.refreshPreview();
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Button {
+                    objectName: "presetEditorRemove"
+                    text: "Remove"
+                    enabled: presetEditor.draftColors.length > 1
+                    onClicked: {
+                        var reduced = presetEditor.draftColors.slice();
+                        reduced.splice(presetEditor.selectedChip, 1);
+                        presetEditor.draftColors = reduced;
+                        if (presetEditor.selectedChip >= reduced.length)
+                            presetEditor.selectedChip = reduced.length - 1;
+                        presetEditor.refreshPreview();
+                    }
+                }
+
+                Button {
+                    objectName: "presetEditorLeft"
+                    text: "◀"
+                    enabled: presetEditor.selectedChip > 0
+                    onClicked: {
+                        var swapped = presetEditor.draftColors.slice();
+                        var tmp = swapped[presetEditor.selectedChip - 1];
+                        swapped[presetEditor.selectedChip - 1] = swapped[presetEditor.selectedChip];
+                        swapped[presetEditor.selectedChip] = tmp;
+                        presetEditor.draftColors = swapped;
+                        presetEditor.selectedChip -= 1;
+                        presetEditor.refreshPreview();
+                    }
+                }
+
+                Button {
+                    objectName: "presetEditorRight"
+                    text: "▶"
+                    enabled: presetEditor.selectedChip < presetEditor.draftColors.length - 1
+                    onClicked: {
+                        var swapped = presetEditor.draftColors.slice();
+                        var tmp = swapped[presetEditor.selectedChip + 1];
+                        swapped[presetEditor.selectedChip + 1] = swapped[presetEditor.selectedChip];
+                        swapped[presetEditor.selectedChip] = tmp;
+                        presetEditor.draftColors = swapped;
+                        presetEditor.selectedChip += 1;
+                        presetEditor.refreshPreview();
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    text: backend.hasPresetColorOverride(presetEditor.effect) ? "custom" : "default"
+                    color: Theme.muted
+                    font.family: Theme.ui
+                    font.pixelSize: 12
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Button {
+                    objectName: "presetEditorReset"
+                    text: "Reset default"
+                    onClicked: {
+                        backend.resetPresetColors(presetEditor.effect);
+                        presetEditor.draftColors = backend.presetColorList(presetEditor.effect);
+                        presetEditor.selectedChip = 0;
+                        presetEditor.refreshPreview();
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    text: "Close"
+                    onClicked: presetEditor.close()
+                }
+
+                Button {
+                    objectName: "presetEditorApply"
+                    text: "Apply"
+                    highlighted: true
+                    onClicked: {
+                        backend.setPresetColors(presetEditor.effect, presetEditor.draftColors);
+                        if (backend.sendExperimentalRgbEffect(presetEditor.effect)) {
+                            card.selectedRgbEffect = presetEditor.effect;
+                            card.presetApplied = true;
+                        }
+                        presetEditor.close();
+                    }
+                }
+            }
+        }
+    }
 
     // The editor seeds from the locally saved curve when one exists. Daemon
     // readback still has no verified Custom index, so points are never inferred
@@ -694,6 +975,34 @@ Rectangle {
                         }
                     }
 
+                    Rectangle {
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.margins: 6
+                        width: 36
+                        height: 18
+                        radius: 9
+                        z: 2
+                        color: Theme.surfaceHi
+                        border.width: 1
+                        border.color: Theme.line
+                        objectName: "presetEdit_" + modelData.name
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Edit"
+                            color: Theme.muted
+                            font.family: Theme.ui
+                            font.pixelSize: 10
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: presetEditor.openFor(parent.parent.modelData.name)
+                        }
+                    }
+
                     MouseArea {
                         id: mouseArea
                         anchors.fill: parent
@@ -744,71 +1053,12 @@ Rectangle {
             spacing: 8
 
             Text {
-                text: "Color"
-                color: Theme.muted
-                font.family: Theme.ui
-                font.pixelSize: 12
-            }
-
-            Repeater {
-                model: [
-                    { name: "White", value: "#FFFFFF" },
-                    { name: "Red", value: "#FF0000" },
-                    { name: "Orange", value: "#FF7F00" },
-                    { name: "Yellow", value: "#FFFF00" },
-                    { name: "Green", value: "#00FF00" },
-                    { name: "Blue", value: "#0074FF" },
-                    { name: "Violet", value: "#8B5CF6" },
-                    { name: "Black", value: "#000000" }
-                ]
-
-                delegate: Rectangle {
-                    required property var modelData
-                    readonly property bool chosen: backend.presetColor.toUpperCase() === modelData.value
-
-                    objectName: "presetColor_" + modelData.name.toLowerCase()
-                    width: 26
-                    height: 26
-                    radius: 13
-                    color: modelData.value
-                    border.width: chosen ? 2 : 1
-                    border.color: chosen ? Theme.accent : Theme.line
-                    enabled: backend.connected && backend.experimentalRgbEffects
-                    opacity: enabled ? 1 : 0.45
-                    Accessible.role: Accessible.Button
-                    Accessible.name: modelData.name + " preset color"
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            backend.setPresetColor(chosen ? "" : parent.modelData.value);
-                            if (card.presetApplied)
-                                backend.sendExperimentalRgbEffect(card.selectedRgbEffect);
-                        }
-                    }
-                }
-            }
-
-            Text {
-                text: backend.presetColor.length > 0 ? backend.presetColor : "default"
-                color: Theme.muted
-                font.family: Theme.ui
-                font.pixelSize: 12
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            Text {
                 Layout.fillWidth: true
                 text: !backend.experimentalRgbEffects
                       ? "Connect over USB to enable RGB presets."
                       : (backend.transport === "bluetooth"
                          ? "Effects upload over USB only; on Bluetooth the daemon rejects the upload without touching the fan."
-                         : "Tap a preset to apply it — your fan mode is preserved.")
+                         : "Tap a preset to apply · Edit for its colors — fan mode preserved.")
                 color: Theme.muted
                 font.family: Theme.ui
                 font.pixelSize: 12

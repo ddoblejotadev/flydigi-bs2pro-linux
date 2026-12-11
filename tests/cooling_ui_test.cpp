@@ -270,30 +270,39 @@ private slots:
         QVERIFY(requests.last().contains("\"effect\":\"Rainbow\""));
         QVERIFY(requests.last().contains("\"speed\":"));
 
-        // Palette: picking a color overrides the preset base color and
-        // reapplies the current preset with it.
-        auto *blue = item("presetColor_blue");
-        QVERIFY(blue);
-        click("presetColor_blue");
-        QCOMPARE(backend->presetColor(), QString("#0074FF"));
-        QTRY_COMPARE(requests.size(), 3);
-        QVERIFY(requests.last().contains("\"colors\":[{\"b\":255,\"g\":116,\"r\":0}]"));
+        // Per-preset colors: a saved override rides along on tap-apply.
+        backend->setPresetColors(QStringLiteral("StaticSingle"),
+                                 QVariantList{QStringLiteral("#0000FF")});
+        QVERIFY(backend->hasPresetColorOverride(QStringLiteral("StaticSingle")));
         click("rgbPreset_StaticSingle");
-        QTRY_COMPARE(requests.size(), 4);
+        QTRY_COMPARE(requests.size(), 3);
         QVERIFY(requests.last().contains("\"effect\":\"StaticSingle\""));
-        QVERIFY(requests.last().contains("\"colors\":[{\"b\":255,\"g\":116,\"r\":0}]"));
+        QVERIFY(requests.last().contains("\"colors\":[{\"b\":255,\"g\":0,\"r\":0}]"));
+
+        // Editor dialog: opens per preset, reset clears its override.
+        click("presetEdit_StaticSingle");
+        auto *editor = view->findChild<QObject *>(QStringLiteral("presetEditorDialog"));
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->property("visible").toBool());
+        QVERIFY(item("presetEditorReset"));
+        QVERIFY(item("presetEditorApply"));
+        click("presetEditorReset");
+        QVERIFY(!backend->hasPresetColorOverride(QStringLiteral("StaticSingle")));
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+        QCOMPARE(requests.size(), 3);
 
         // Capability revoked: cards disable and taps send nothing.
         report({{"reply", "status"}, {"connected", true}});
         QVERIFY(!backend->experimentalRgbEffects());
         QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
         QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
-        QCOMPARE(requests.size(), 4);
+        QCOMPARE(requests.size(), 3);
 
         report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
         QVERIFY(!backend->experimentalRgbEffects());
         QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
-        QCOMPARE(requests.size(), 4);
+        QCOMPARE(requests.size(), 3);
     }
 
     void curvePresetSelectionEngagesAuto()
