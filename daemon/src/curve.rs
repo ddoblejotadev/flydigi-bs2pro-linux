@@ -22,10 +22,22 @@ pub struct CurvePolicy {
 }
 
 pub fn community_default(preset: &str) -> CurvePolicy {
-    CurvePolicy {
-        source: "community-thrm-provisional".into(),
-        preset: preset.into(),
-        points: vec![
+    // Quiet favors silence: lower RPM at every temperature and a later
+    // ramp, converging with Performance only at the thermal ceiling.
+    // Performance (and the Custom fallback) keep the original baseline.
+    let points = if preset == "quiet" {
+        vec![
+            CurvePoint { temp_c: 30, rpm: 700 },
+            CurvePoint { temp_c: 40, rpm: 1050 },
+            CurvePoint { temp_c: 50, rpm: 1400 },
+            CurvePoint { temp_c: 60, rpm: 1800 },
+            CurvePoint { temp_c: 70, rpm: 2300 },
+            CurvePoint { temp_c: 80, rpm: 2850 },
+            CurvePoint { temp_c: 90, rpm: 3400 },
+            CurvePoint { temp_c: 100, rpm: 4000 },
+        ]
+    } else {
+        vec![
             CurvePoint { temp_c: 30, rpm: 1000 },
             CurvePoint { temp_c: 40, rpm: 1400 },
             CurvePoint { temp_c: 50, rpm: 1800 },
@@ -34,7 +46,12 @@ pub fn community_default(preset: &str) -> CurvePolicy {
             CurvePoint { temp_c: 80, rpm: 3500 },
             CurvePoint { temp_c: 90, rpm: 4000 },
             CurvePoint { temp_c: 100, rpm: 4000 },
-        ],
+        ]
+    };
+    CurvePolicy {
+        source: "community-thrm-provisional".into(),
+        preset: preset.into(),
+        points,
         hysteresis_c: HYSTERESIS_C,
     }
 }
@@ -103,5 +120,25 @@ mod tests {
         assert_eq!(target_rpm(&policy, 30, 4000), 1000);
         assert_eq!(target_rpm(&policy, 65, 4000), 2600);
         assert_eq!(target_rpm(&policy, 100, 2700), 2700);
+    }
+
+    #[test]
+    fn quiet_curve_stays_below_performance_at_the_same_temperature() {
+        // Selecting Quiet vs Performance must change the target RPM, not
+        // just the preset name: Quiet favors silence with a later ramp.
+        let quiet = community_default("quiet");
+        let performance = community_default("performance");
+        assert_eq!(quiet.points.len(), 8);
+        for temp in [35, 45, 55, 65, 75] {
+            assert!(
+                target_rpm(&quiet, temp, 4000) < target_rpm(&performance, temp, 4000),
+                "quiet not below performance at {temp}°C: {} vs {}",
+                target_rpm(&quiet, temp, 4000),
+                target_rpm(&performance, temp, 4000)
+            );
+        }
+        // Both still reach full speed at the top and respect the supply cap.
+        assert_eq!(target_rpm(&quiet, 100, 4000), 4000);
+        assert_eq!(target_rpm(&quiet, 100, 2700), 2700);
     }
 }
