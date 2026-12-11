@@ -20,7 +20,6 @@ class Backend : public QObject
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
     Q_PROPERTY(bool experimentalRgbEffects READ experimentalRgbEffects NOTIFY changed)
     Q_PROPERTY(int rgbEffectSpeed READ rgbEffectSpeed WRITE setRgbEffectSpeed NOTIFY changed)
-    Q_PROPERTY(QString presetColor READ presetColor WRITE setPresetColor NOTIFY changed)
     Q_PROPERTY(QString socketPath READ socketPath NOTIFY changed)
     Q_PROPERTY(QString model READ model NOTIFY changed)
     Q_PROPERTY(int currentRpm READ currentRpm NOTIFY changed)
@@ -64,8 +63,6 @@ public:
     bool experimentalRgbEffects() const { return m_experimentalRgbEffects; }
     /// Preset animation speed as a 1..100 slider percent (100 = fastest).
     int rgbEffectSpeed() const { return m_rgbEffectSpeed; }
-    /// Optional preset base-color override as #RRGGBB; empty = daemon default.
-    QString presetColor() const { return m_presetColor; }
     QString model() const { return m_model; }
     int currentRpm() const { return m_currentRpm; }
     int targetRpm() const { return m_targetRpm; }
@@ -146,7 +143,16 @@ public slots:
     /// One of the five presets burned into the firmware (1-5).
     void setLightEffect(int effect);
     void setRgbEffectSpeed(int percent);
-    void setPresetColor(const QString &color);
+    /// Saved per-effect color sequence (#RRGGBB list), or the official
+    /// defaults when the user never overrode this effect.
+    QVariantList presetColorList(const QString &effect) const;
+    bool hasPresetColorOverride(const QString &effect) const;
+    void setPresetColors(const QString &effect, const QVariantList &colors);
+    void resetPresetColors(const QString &effect);
+    /// One animation frame (slot 0..9, six LEDs) of an effect with the
+    /// given colors, mirroring the daemon/service frame conversion.
+    QVariantList presetPreviewFrame(const QString &effect, const QVariantList &colors,
+                                    int slot) const;
 
     /// Send one explicitly confirmed experimental renderer effect request.
     bool sendExperimentalRgbEffect(const QString &effect);
@@ -209,7 +215,7 @@ private:
     QString m_lightColor = QStringLiteral("#22D3EE");
     int m_lightEffect = 5;
     int m_rgbEffectSpeed = 95;
-    QString m_presetColor;
+    QVariantMap m_presetColorOverrides;
     int m_lightBrightness = 100;
     int m_lightSpeed = 500;
     bool m_lightIndicators = true;

@@ -50,6 +50,50 @@ private:
     }
 
 private slots:
+    void presetPreviewFramesMatchServiceConversion()
+    {
+        // Frames mirror the service ConvertFrameColor with ledCount=6.
+        const QVariantList rainbow = backend->presetPreviewFrame("Rainbow", {"#FF0000"}, 0);
+        QCOMPARE(rainbow, QVariantList({QStringLiteral("#FF0000"), QStringLiteral("#FF7F00"),
+                                        QStringLiteral("#FFFF00"), QStringLiteral("#00FF00"),
+                                        QStringLiteral("#0000FF"), QStringLiteral("#4B0082")}));
+        const QVariantList breathing0 = backend->presetPreviewFrame("Breathing", {"#FF0000"}, 0);
+        QCOMPARE(breathing0, QVariantList(6, QStringLiteral("#000000")));
+        const QVariantList breathing1 = backend->presetPreviewFrame("Breathing", {"#FF0000"}, 1);
+        QCOMPARE(breathing1, QVariantList(6, QStringLiteral("#FF0000")));
+        const QVariantList breathing3 = backend->presetPreviewFrame("Breathing", {"#FF0000"}, 3);
+        QCOMPARE(breathing3, QVariantList(6, QStringLiteral("#000000")));
+        const QVariantList rotation0 = backend->presetPreviewFrame(
+            "Rotation", {"#FF0000", "#00FF00", "#0000FF"}, 0);
+        QCOMPARE(rotation0, QVariantList({QStringLiteral("#FF0000"), QStringLiteral("#00FF00"),
+                                          QStringLiteral("#0000FF"), QStringLiteral("#000000"),
+                                          QStringLiteral("#000000"), QStringLiteral("#000000")}));
+        const QVariantList rotation1 = backend->presetPreviewFrame(
+            "Rotation", {"#FF0000", "#00FF00", "#0000FF"}, 1);
+        QCOMPARE(rotation1.at(0).toString(), QStringLiteral("#00FF00"));
+        const QVariantList wave = backend->presetPreviewFrame("Wave", {"#0074FF"}, 0);
+        QCOMPARE(wave, QVariantList({QStringLiteral("#000000"), QStringLiteral("#002655"),
+                                     QStringLiteral("#004DAA"), QStringLiteral("#0074FF"),
+                                     QStringLiteral("#004DAA"), QStringLiteral("#002655")}));
+        const QVariantList statik = backend->presetPreviewFrame("StaticSingle", {"#0074FF"}, 5);
+        QCOMPARE(statik, QVariantList(6, QStringLiteral("#0074FF")));
+    }
+
+    void presetColorsPersistAndReset()
+    {
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        backend->setPresetColors("Wave", {"#112233", "#445566"});
+        QVERIFY(backend->hasPresetColorOverride("Wave"));
+        QCOMPARE(backend->presetColorList("Wave"),
+                 QVariantList({QStringLiteral("#112233"), QStringLiteral("#445566")}));
+        Backend reloaded;
+        QCOMPARE(reloaded.presetColorList("Wave"),
+                 QVariantList({QStringLiteral("#112233"), QStringLiteral("#445566")}));
+        reloaded.resetPresetColors("Wave");
+        QVERIFY(!reloaded.hasPresetColorOverride("Wave"));
+        QCOMPARE(reloaded.presetColorList("Wave"), QVariantList({QStringLiteral("#0074FF")}));
+    }
+
     void localCustomCurvePersistsWithoutSending()
     {
         qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
