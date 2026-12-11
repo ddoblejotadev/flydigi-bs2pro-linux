@@ -312,6 +312,12 @@ private slots:
         QVERIFY(sentPreset);
         QVERIFY(sentAuto);
         QVERIFY(backend->smartMode());
+        QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
+        // Daemon status polls carry curve_preset; the highlight must
+        // survive them instead of flickering off between get_config calls.
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", true},
+                {"curve_preset", "quiet"}});
+        QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
     }
 
     void unsupportedLightingModesAreHidden()

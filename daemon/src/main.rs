@@ -69,6 +69,9 @@ struct HardwareBackend {
     /// not query the strip (0x45) on every poll, so this cache keeps the
     /// reported `strip_on` truthful between writes.
     strip_on: Option<bool>,
+    /// Serialized curve policy the controller last ticked with; a change
+    /// resets the controller so the new curve applies immediately.
+    active_policy: Option<String>,
 }
 
 fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
@@ -105,12 +108,28 @@ fn tick_cooling_confirmed(status: &StatusResponse) -> bool {
         && status.current_rpm.unwrap_or(0) > 0
 }
 
+/// A changed curve policy must apply on the next tick, not after the
+/// temperature leaves the hysteresis band. Fingerprinting the serialized
+/// policy detects preset and point edits alike.
+fn policy_changed(
+    last: &mut Option<String>,
+    policy: &flydigi_bs2pro_linux_daemon::curve::CurvePolicy,
+) -> bool {
+    let fingerprint = serde_json::to_string(policy).unwrap_or_default();
+    let changed = last.as_deref() != Some(fingerprint.as_str());
+    if changed {
+        *last = Some(fingerprint);
+    }
+    changed
+}
+
 impl HardwareBackend {
     fn new(resume_auto: bool) -> Self {
         Self {
             resume_auto,
             controller: ControllerState::default(),
             strip_on: None,
+            active_policy: None,
         }
     }
 
@@ -204,6 +223,9 @@ impl Backend for HardwareBackend {
 
     fn auto_tick(&mut self) -> Result<(), String> {
         let policy = flydigi_bs2pro_linux_daemon::curve::load_active();
+        if policy_changed(&mut self.active_policy, &policy) {
+            self.controller = ControllerState::default();
+        }
         let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
         let temperature = flydigi_bs2pro_linux_daemon::sensors::primary_temperature(&readings);
         let status = wake_and_status();
@@ -450,6 +472,7 @@ fn handle_connection_with_features(
                         "lighting": status["lighting"],
                         "strip_on": status["strip_on"],
                         "experimental_rgb_effects": status["transport"].as_str() == Some("cable"),
+                        "curve_preset": flydigi_bs2pro_linux_daemon::curve::load_active().preset,
                         "revision": status["revision"],
                         "demands": status["demands"],
                     });
@@ -789,8 +812,8 @@ fn main() {
 mod tests {
     use super::{
         auto_tick_connection, bind_listener, cooling_recovery_confirmed, default_socket_in,
-        handle_connection_with_features, rgb_cooling_confirmed, tick_cooling_confirmed,
-        timeout_for_operation, Backend,
+        handle_connection_with_features, policy_changed, rgb_cooling_confirmed,
+        tick_cooling_confirmed, timeout_for_operation, Backend,
         DaemonError, Effect, ExecuteError, HardwareBackend, Operation, Owner, Preset, Rgb,
     };
     use flydigi_bs2pro_linux_daemon::session::StatusResponse;
@@ -1098,6 +1121,12 @@ mod tests {
         ));
         let status = ipc(owner.clone(), r#"{"request":"status"}"#);
         assert_eq!(status["reply"], "status");
+        // Status polls must carry the active curve preset so the GUI
+        // highlight does not flicker off between get_config calls.
+        assert!(
+            status["curve_preset"].as_str().is_some_and(|p| !p.is_empty()),
+            "status missing curve_preset: {status}"
+        );
         assert_eq!(status["host_auto"], false);
         assert_eq!(status["current_rpm"], 2400);
         assert_eq!(status["transport"], "cable");
@@ -1254,6 +1283,21 @@ mod tests {
         status.target_rpm = Some(1400);
         status.connected = false;
         assert!(!tick_cooling_confirmed(&status));
+    }
+
+    #[test]
+    fn policy_change_detection_tracks_preset_and_points() {
+        use flydigi_bs2pro_linux_daemon::curve;
+        let quiet = curve::community_default("quiet");
+        let performance = curve::community_default("performance");
+        let mut last: Option<String> = None;
+        assert!(policy_changed(&mut last, &quiet));
+        assert!(!policy_changed(&mut last, &quiet));
+        assert!(policy_changed(&mut last, &performance));
+        let mut edited = performance.clone();
+        edited.points[0].rpm = 500;
+        assert!(policy_changed(&mut last, &edited));
+        assert!(!policy_changed(&mut last, &edited));
     }
 
     #[test]
