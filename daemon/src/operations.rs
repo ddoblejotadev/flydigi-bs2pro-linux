@@ -30,14 +30,33 @@ pub enum SubmitError {
     Timeout,
     InsufficientTime,
     Uncertain,
-    ManualCoolingRequired,
     Backend(String),
+}
+
+/// How a backend execution failed. `NotSent` means the refusal happened
+/// before any device mutation, so the Owner must not mark the outcome
+/// uncertain or turn Host Auto off for it. `Failed` covers everything at or
+/// after the first write, where the device state may have changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExecuteError {
+    NotSent(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for ExecuteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExecuteError::NotSent(message) | ExecuteError::Failed(message) => {
+                f.write_str(message)
+            }
+        }
+    }
 }
 
 pub trait Backend: Send + 'static {
     fn startup_recovery(&mut self) -> Result<bool, String>;
     fn auto_state_changed(&mut self, _enabled: bool) {}
-    fn execute(&mut self, operation: Operation) -> Result<String, String>;
+    fn execute(&mut self, operation: Operation) -> Result<String, ExecuteError>;
     fn recover(&mut self) -> Result<String, String>;
     fn auto_tick(&mut self) -> Result<(), String>;
 }
@@ -210,12 +229,6 @@ fn run<B: Backend>(
                     }
                     continue;
                 }
-                // Reject before touching hardware: a failed experimental upload must not
-                // turn the host's Auto cooling policy off merely because it was requested.
-                if auto && matches!(req.operation, Operation::RgbEffect(_)) {
-                    let _ = req.reply.send(Err(SubmitError::ManualCoolingRequired));
-                    continue;
-                }
                 let op = req.operation;
                 if matches!(op, Operation::Manual(_) | Operation::Gear(_, _)) {
                     auto = false;
@@ -235,7 +248,12 @@ fn run<B: Backend>(
                             backend.auto_state_changed(true);
                         }
                     }
-                    Err(error) => {
+                    Err(ExecuteError::NotSent(message)) => {
+                        // Refused before any device write: Host Auto and the
+                        // uncertain gate stay exactly as they were.
+                        let _ = req.reply.send(Err(SubmitError::Backend(message)));
+                    }
+                    Err(ExecuteError::Failed(error)) => {
                         uncertain = true;
                         auto = false;
                         backend.auto_state_changed(false);
@@ -275,6 +293,7 @@ mod tests {
         startup_auto: bool,
         startup_failure: bool,
         fail_tick: bool,
+        not_sent_rgb: Arc<AtomicBool>,
         tick_signal: Option<SyncSender<()>>,
     }
     impl Fake {
@@ -286,6 +305,7 @@ mod tests {
                 startup_auto: false,
                 startup_failure: false,
                 fail_tick: false,
+                not_sent_rgb: Arc::new(AtomicBool::new(false)),
                 tick_signal: None,
             }
         }
@@ -307,8 +327,15 @@ mod tests {
         fn auto_state_changed(&mut self, enabled: bool) {
             self.push(format!("persist:{enabled}"));
         }
-        fn execute(&mut self, op: Operation) -> Result<String, String> {
+        fn execute(&mut self, op: Operation) -> Result<String, ExecuteError> {
             let name = format!("{op:?}");
+            if matches!(op, Operation::Rgb(_) | Operation::RgbEffect(_))
+                && self.not_sent_rgb.load(Ordering::SeqCst)
+            {
+                return Err(ExecuteError::NotSent(
+                    "cooling state must be confirmed before RGB mutation".into(),
+                ));
+            }
             self.push(format!("begin:{name}"));
             if let Some((started, release, used)) = &self.gate {
                 if matches!(
@@ -893,5 +920,28 @@ mod tests {
         );
         submit(&owner, Operation::Recover).unwrap();
         assert!(submit(&owner, Operation::Rgb(true)).is_ok());
+    }
+    #[test]
+    fn not_sent_rgb_rejection_keeps_auto_and_allows_later_operations() {
+        let mut f = Fake::new();
+        f.not_sent_rgb = Arc::new(AtomicBool::new(true));
+        let o = Owner::start(f.clone(), 8, Duration::from_secs(10));
+        submit(&o, Operation::Automatic).unwrap();
+        assert_eq!(
+            submit(&o, Operation::Rgb(true)),
+            Err(SubmitError::Backend(
+                "cooling state must be confirmed before RGB mutation".into()
+            ))
+        );
+        let outcome = submit(&o, Operation::Status).unwrap();
+        assert!(
+            matches!(outcome, Outcome::Complete { host_auto: true, .. }),
+            "Host Auto must survive a pre-write RGB rejection: {outcome:?}"
+        );
+        assert!(
+            !f.events().iter().any(|e| e == "persist:false"),
+            "rejection must not persist auto=false: {:?}",
+            f.events()
+        );
     }
 }

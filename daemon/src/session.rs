@@ -29,6 +29,7 @@ pub struct StatusResponse {
     pub target_rpm: Option<u16>,
     pub smart_mode: Option<bool>,
     pub fixed_gear: bool,
+    pub gear_index: Option<u8>,
     pub manual: Option<bool>,
     pub manual_rpm: Option<u16>,
     pub supply: Option<&'static str>,
@@ -50,6 +51,7 @@ impl StatusResponse {
             target_rpm: None,
             smart_mode: Some(false),
             fixed_gear: false,
+            gear_index: None,
             manual: Some(false),
             manual_rpm: None,
             supply: None,
@@ -77,6 +79,7 @@ impl StatusResponse {
             target_rpm: Some(status.target_rpm),
             smart_mode: Some(status.mode == Mode::Realtime),
             fixed_gear: status.mode == Mode::Gear,
+            gear_index: status.gear.index(),
             manual: Some(false),
             manual_rpm: None,
             supply: match status.supply {
@@ -292,9 +295,132 @@ fn require_bs2pro_model(model: &str) -> Result<(), String> {
     if model == "BS2 Pro" { Ok(()) } else { Err("experimental RGB effects support only BS2 Pro".into()) }
 }
 
-fn effect_cooling_confirmed(status: &StatusResponse) -> bool {
-    status.connected && status.fixed_gear && status.smart_mode == Some(false)
-        && status.target_rpm.unwrap_or(0) > 0 && status.current_rpm.unwrap_or(0) > 0
+/// Outcome of an RGB mutation attempt. `NotSent` is raised only before the
+/// first lighting write, so the Owner can reject the request without
+/// disturbing cooling state or Host Auto. Anything at or after the first
+/// write is `Failed` and follows the uncertain-outcome path.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RgbError {
+    NotSent(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for RgbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RgbError::NotSent(message) | RgbError::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<RgbError> for crate::operations::ExecuteError {
+    fn from(error: RgbError) -> Self {
+        match error {
+            RgbError::NotSent(message) => crate::operations::ExecuteError::NotSent(message),
+            RgbError::Failed(message) => crate::operations::ExecuteError::Failed(message),
+        }
+    }
+}
+
+/// Observable cooling mode that a lighting command must leave untouched.
+/// Smart carries no target: the firmware curve chooses it. A fixed gear is
+/// identified by its stored gear slot and target RPM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoolingBaseline {
+    Smart,
+    FixedGear {
+        gear_index: Option<u8>,
+        target_rpm: u16,
+    },
+}
+
+fn cooling_baseline(status: &StatusResponse) -> Option<CoolingBaseline> {
+    if !status.connected
+        || status.current_rpm.unwrap_or(0) == 0
+        || status.target_rpm.unwrap_or(0) == 0
+    {
+        return None;
+    }
+    if status.smart_mode == Some(true) {
+        return Some(CoolingBaseline::Smart);
+    }
+    if status.fixed_gear && status.smart_mode == Some(false) {
+        return Some(CoolingBaseline::FixedGear {
+            gear_index: status.gear_index,
+            target_rpm: status.target_rpm.unwrap_or(0),
+        });
+    }
+    None
+}
+
+fn baseline_matches(baseline: CoolingBaseline, status: &StatusResponse) -> bool {
+    match baseline {
+        CoolingBaseline::Smart => status.connected && status.smart_mode == Some(true),
+        CoolingBaseline::FixedGear {
+            gear_index,
+            target_rpm,
+        } => {
+            status.connected
+                && status.fixed_gear
+                && status.smart_mode == Some(false)
+                && status.target_rpm == Some(target_rpm)
+                && gear_index.is_none_or(|gear| status.gear_index == Some(gear))
+        }
+    }
+}
+
+fn restore_cooling(
+    session: &mut Session,
+    baseline: CoolingBaseline,
+    supply_limit: u16,
+) -> Result<StatusResponse, String> {
+    let transport = session.device.transport();
+    match baseline {
+        CoolingBaseline::Smart => finish_command_with(
+            session,
+            &crate::command::encode_set_automatic(transport),
+            |status| status.smart_mode == Some(true),
+        ),
+        CoolingBaseline::FixedGear {
+            gear_index,
+            target_rpm,
+        } => {
+            let gear = match gear_index {
+                Some(0) => crate::command::Gear::Quiet,
+                Some(2) => crate::command::Gear::Strong,
+                Some(3) => crate::command::Gear::Overclock,
+                _ => crate::command::Gear::Standard,
+            };
+            let reports =
+                crate::command::encode_set_gear(transport, gear, target_rpm, supply_limit)
+                    .map_err(|error| error.to_string())?;
+            finish_command_with(session, &reports, |status| {
+                baseline_matches(baseline, status)
+            })
+        }
+    }
+}
+
+/// The strip/effect write must not change the observable cooling mode. If
+/// the firmware flipped it, restore the baseline once on this session and
+/// verify; a mode that cannot be restored is a failed mutation. This
+/// proves the mode afterwards, never the absence of a transient RPM dip
+/// during the lighting write itself.
+fn preserve_cooling(
+    session: &mut Session,
+    baseline: CoolingBaseline,
+    after: StatusResponse,
+) -> Result<StatusResponse, String> {
+    if baseline_matches(baseline, &after) {
+        return Ok(after);
+    }
+    let supply_limit = after.supply_max_rpm.unwrap_or(4000);
+    let restored = restore_cooling(session, baseline, supply_limit)?;
+    if baseline_matches(baseline, &restored) {
+        Ok(restored)
+    } else {
+        Err("cooling mode changed by RGB command and could not be restored".into())
+    }
 }
 
 fn prepare_command_session() -> Result<(Session, StatusResponse), String> {
@@ -373,51 +499,64 @@ fn make_rgb_effect_plans(preset: &Preset) -> Result<RgbEffectPlans, String> {
 fn execute_rgb_effect_with_plans<F>(
     preset: Preset,
     execute: F,
-) -> Result<StatusResponse, String>
+) -> Result<StatusResponse, RgbError>
 where
-    F: FnOnce(RgbEffectPlans) -> Result<StatusResponse, String>,
+    F: FnOnce(RgbEffectPlans) -> Result<StatusResponse, RgbError>,
 {
     // Validation and the USB plan are pure and complete before discovery;
-    // Bluetooth is rejected before opening or waking a device.
-    let plans = make_rgb_effect_plans(&preset)?;
+    // Bluetooth is rejected before opening or waking a device. Plan
+    // failures happen before any write, so they are NotSent.
+    let plans = make_rgb_effect_plans(&preset).map_err(RgbError::NotSent)?;
     execute(plans)
 }
 
 /// Experimental Windows-renderer upload. ACKs and cooling snapshots do not
 /// establish endpoint equivalence, effect readback, or transient safety.
-pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, String> {
+pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError> {
     execute_rgb_effect_with_plans(preset, |plans| {
-        let devices = device::discover().map_err(|error| error.to_string())?;
-        let device = devices.first().cloned().ok_or_else(|| "no device yet".to_string())?;
+        let devices = device::discover().map_err(|error| RgbError::NotSent(error.to_string()))?;
+        let device = devices
+            .first()
+            .cloned()
+            .ok_or_else(|| RgbError::NotSent("no device yet".into()))?;
         // Reject unsupported models before obtaining a writable endpoint.
-        require_bs2pro_model(device.model())?;
-        let reports = plans.for_transport(device.transport())?;
-        let mut session = Session::open_writable(device).map_err(|error| error.to_string())?;
-        session.wake().map_err(|error| error.to_string())?;
+        require_bs2pro_model(device.model()).map_err(RgbError::NotSent)?;
+        let reports = plans.for_transport(device.transport()).map_err(RgbError::NotSent)?;
+        let mut session =
+            Session::open_writable(device).map_err(|error| RgbError::NotSent(error.to_string()))?;
+        session.wake().map_err(|error| RgbError::NotSent(error.to_string()))?;
         let before = session.status();
-        if !effect_cooling_confirmed(&before) {
-            return Err("experimental RGB requires confirmed fixed cooling and positive RPM before mutation".into());
-        }
+        let baseline = cooling_baseline(&before).ok_or_else(|| {
+            RgbError::NotSent("cooling state must be confirmed before RGB mutation".into())
+        })?;
         // Every report requires a positive ACK. Any failure returns without replay;
         // the Owner marks the outcome uncertain and gates later mutations.
-        session.execute_rgb_usb_reports(reports).map_err(|error| error.to_string())?;
+        session
+            .execute_rgb_usb_reports(reports)
+            .map_err(|error| RgbError::Failed(error.to_string()))?;
         let after = session.status();
-        if !effect_cooling_confirmed(&after) {
-            return Err("experimental RGB completed without confirmed positive fixed cooling snapshot".into());
-        }
-        Ok(after)
+        preserve_cooling(&mut session, baseline, after).map_err(RgbError::Failed)
     })
 }
 
-pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, String> {
-    let (mut session, _) = prepare_command_session()?;
+pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, RgbError> {
+    let (mut session, before) =
+        prepare_command_session().map_err(RgbError::NotSent)?;
+    let baseline = cooling_baseline(&before).ok_or_else(|| {
+        RgbError::NotSent("cooling state must be confirmed before RGB mutation".into())
+    })?;
     let reports = crate::command::encode_set_rgb_power(session.device.transport(), enabled);
-    let status = finish_command(&mut session, &reports)?;
-    let strip_on = session.query_rgb_power()?;
+    let status = finish_command(&mut session, &reports).map_err(RgbError::Failed)?;
+    // Cooling safety first: put the pre-command mode back if 0x46 flipped
+    // it, then confirm the strip flag itself.
+    let mut confirmed =
+        preserve_cooling(&mut session, baseline, status).map_err(RgbError::Failed)?;
+    let strip_on = session.query_rgb_power().map_err(RgbError::Failed)?;
     if strip_on != enabled {
-        return Err("RGB command ACKed but strip power readback mismatched".to_string());
+        return Err(RgbError::Failed(
+            "RGB command ACKed but strip power readback mismatched".into(),
+        ));
     }
-    let mut confirmed = status;
     confirmed.strip_on = Some(strip_on);
     Ok(confirmed)
 }
@@ -510,6 +649,7 @@ mod tests {
             target_rpm: None,
             smart_mode: Some(false),
             fixed_gear: false,
+            gear_index: None,
             manual: Some(false),
             manual_rpm: None,
             supply: None,
@@ -541,28 +681,74 @@ mod tests {
     }
 
     #[test]
-    fn experimental_effect_cooling_gate_requires_fixed_mode_and_positive_target_and_current() {
+    fn cooling_baseline_accepts_smart_and_fixed_gear_with_positive_rpm_only() {
         let mut status = StatusResponse::disconnected();
         status.connected = true;
         status.fixed_gear = true;
         status.smart_mode = Some(false);
+        status.gear_index = Some(2);
         status.target_rpm = Some(2400);
         status.current_rpm = Some(2400);
-        assert!(effect_cooling_confirmed(&status));
+        assert_eq!(
+            cooling_baseline(&status),
+            Some(CoolingBaseline::FixedGear {
+                gear_index: Some(2),
+                target_rpm: 2400
+            })
+        );
         status.current_rpm = Some(0);
-        assert!(!effect_cooling_confirmed(&status));
+        assert_eq!(cooling_baseline(&status), None);
         status.current_rpm = Some(2400);
         status.target_rpm = Some(0);
-        assert!(!effect_cooling_confirmed(&status));
+        assert_eq!(cooling_baseline(&status), None);
         status.target_rpm = Some(2400);
         status.smart_mode = Some(true);
-        assert!(!effect_cooling_confirmed(&status));
-        status.smart_mode = Some(false);
         status.fixed_gear = false;
-        assert!(!effect_cooling_confirmed(&status));
-        status.fixed_gear = true;
+        assert_eq!(cooling_baseline(&status), Some(CoolingBaseline::Smart));
+        status.smart_mode = Some(false);
+        assert_eq!(cooling_baseline(&status), None);
+        status.smart_mode = Some(true);
         status.connected = false;
-        assert!(!effect_cooling_confirmed(&status));
+        assert_eq!(cooling_baseline(&status), None);
+    }
+
+    #[test]
+    fn baseline_matches_requires_the_same_observable_cooling_mode() {
+        let smart = CoolingBaseline::Smart;
+        let mut status = StatusResponse::disconnected();
+        status.connected = true;
+        status.smart_mode = Some(true);
+        status.target_rpm = Some(1900);
+        status.current_rpm = Some(1900);
+        assert!(baseline_matches(smart, &status));
+        // The firmware curve may choose a new target in Smart mode.
+        status.target_rpm = Some(2300);
+        assert!(baseline_matches(smart, &status));
+        status.smart_mode = Some(false);
+        status.fixed_gear = true;
+        assert!(!baseline_matches(smart, &status));
+
+        let fixed = CoolingBaseline::FixedGear {
+            gear_index: Some(1),
+            target_rpm: 2400,
+        };
+        let mut fixed_status = StatusResponse::disconnected();
+        fixed_status.connected = true;
+        fixed_status.fixed_gear = true;
+        fixed_status.smart_mode = Some(false);
+        fixed_status.gear_index = Some(1);
+        fixed_status.target_rpm = Some(2400);
+        fixed_status.current_rpm = Some(2400);
+        assert!(baseline_matches(fixed, &fixed_status));
+        fixed_status.target_rpm = Some(2100);
+        assert!(!baseline_matches(fixed, &fixed_status));
+        fixed_status.target_rpm = Some(2400);
+        fixed_status.gear_index = Some(3);
+        assert!(!baseline_matches(fixed, &fixed_status));
+        fixed_status.gear_index = Some(1);
+        fixed_status.smart_mode = Some(true);
+        fixed_status.fixed_gear = false;
+        assert!(!baseline_matches(fixed, &fixed_status));
     }
 
     #[test]

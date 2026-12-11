@@ -15,6 +15,9 @@ Rectangle {
 
     implicitHeight: content.implicitHeight + 44
 
+    // Symbolic daemon effect name; the preset cards below set this.
+    property string selectedRgbEffect: "Rainbow"
+
     Dialog {
         id: rgbConfirmation
         objectName: "rgbEffectConfirmation"
@@ -22,7 +25,7 @@ Rectangle {
         x: Math.round((parent.width - width) / 2)
         y: Math.round((parent.height - height) / 2)
         width: Math.min(420, parent ? parent.width - 24 : 420)
-        height: 210
+        height: 240
         modal: true
         dim: true
         title: "Experimental lighting effect"
@@ -34,17 +37,13 @@ Rectangle {
             Button {
                 objectName: "rgbEffectConfirm"
                 text: "Send once"
-                enabled: backend.connected && backend.experimentalRgbEffects && !backend.smartMode
+                enabled: backend.connected && backend.experimentalRgbEffects
                 onClicked: {
-                    if (backend.smartMode) {
-                        rgbConfirmation.feedback = "Not sent: Auto cooling remains enabled; experimental RGB requires Manual cooling."
-                        return;
-                    }
                     if (!backend.connected || !backend.experimentalRgbEffects) {
                         rgbConfirmation.feedback = "Not sent: experimental lighting is unavailable."
                         return;
                     }
-                    if (backend.sendExperimentalRgbEffect(rgbEffect.currentValue))
+                    if (backend.sendExperimentalRgbEffect(card.selectedRgbEffect))
                         rgbConfirmation.close();
                     else
                         rgbConfirmation.feedback = "Not sent: the effect request was rejected.";
@@ -54,11 +53,9 @@ Rectangle {
         contentItem: Label {
             text: rgbConfirmation.feedback.length > 0
                 ? rgbConfirmation.feedback
-                : (backend.smartMode
-                    ? "Not sent: Auto cooling remains enabled; experimental RGB requires Manual cooling. Cancel or press Escape to close."
-                    : (!backend.connected || !backend.experimentalRgbEffects
-                        ? "Not sent: experimental lighting is unavailable. Send once is disabled. Cancel or press Escape to close."
-                        : "The endpoint is unproven. 0x43 may replace persistent lighting; fan speed may reach 0 RPM. An ACK is not effect readback. Send this effect once?"))
+                : (!backend.connected || !backend.experimentalRgbEffects
+                    ? "Not sent: experimental lighting is unavailable. Send once is disabled. Cancel or press Escape to close."
+                    : "This upload replaces the strip lighting stored on the device. The daemon checks fan mode and speed after the upload and restores the previous cooling mode if the device changed it; a brief dip may still happen and the effect has no readback. Send this effect once?")
             wrapMode: Text.WordWrap
         }
     }
@@ -569,7 +566,7 @@ Rectangle {
 
         Text {
             Layout.fillWidth: true
-            text: "Strip power is confirmed by daemon status. Experimental effects have no readback; device endpoint and cooling behavior are unverified."
+            text: "Strip power is confirmed by daemon status. The daemon preserves your fan mode: if the strip command changes it, the previous cooling mode is restored and verified. Effects below are sent only when you press Send effect…"
             color: Theme.muted
             font.family: Theme.ui
             font.pixelSize: 12
@@ -583,38 +580,134 @@ Rectangle {
             checked: backend.stripOn
             enabled: backend.connected
             Accessible.name: "Lighting strip"
-            Accessible.description: "Turns the lighting strip on or off with device readback."
+            Accessible.description: "Turns the lighting strip on or off with device readback, preserving the fan cooling mode."
             onClicked: backend.setStrip(checked)
             ToolTip.visible: hovered
-            ToolTip.text: "Strip power is confirmed by device readback."
+            ToolTip.text: "Strip power is confirmed by device readback. Fan mode is preserved."
+        }
+
+        Text {
+            text: "RGB PRESET"
+            color: Theme.muted
+            font.family: Theme.ui
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+            font.letterSpacing: 1
+        }
+
+        // Each card shows the strip's six LEDs lit the way the effect
+        // drives them, in the same pill language as the standby selector.
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 4
+            columnSpacing: 8
+            rowSpacing: 8
+
+            Repeater {
+                model: [
+                    { name: "StaticSingle", label: "Static", leds: ["#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0"] },
+                    { name: "Breathing", label: "Breathing", leds: ["#1D4E63", "#2E7FA3", "#57B8DC", "#57B8DC", "#2E7FA3", "#1D4E63"] },
+                    { name: "Wave", label: "Wave", leds: ["#2563EB", "#0EA5E9", "#22D3EE", "#34D399", "#A3E635", "#FACC15"] },
+                    { name: "Rainbow", label: "Rainbow", leds: ["#EF4444", "#F97316", "#FACC15", "#22C55E", "#3B82F6", "#8B5CF6"] },
+                    { name: "Flash", label: "Flash", leds: ["#FFFFFF", "#CFFAFE", "#FFFFFF", "#CFFAFE", "#FFFFFF", "#CFFAFE"] },
+                    { name: "Streaming", label: "Streaming", leds: ["#3B82F6", "#0B2F47", "#3B82F6", "#0B2F47", "#22D3EE", "#0B2F47"] },
+                    { name: "StaticMulti", label: "Multi-color", leds: ["#EF4444", "#22D3EE", "#FACC15", "#EC4899", "#22C55E", "#3B82F6"] },
+                    { name: "Rotation", label: "Rotation", leds: ["#8B5CF6", "#EF4444", "#F97316", "#FACC15", "#22C55E", "#3B82F6"] }
+                ]
+
+                delegate: Rectangle {
+                    required property var modelData
+
+                    readonly property bool selected: card.selectedRgbEffect === modelData.name
+                    readonly property bool presetsEnabled: backend.connected && backend.experimentalRgbEffects
+
+                    objectName: "rgbPreset_" + modelData.name
+                    Layout.fillWidth: true
+                    height: 60
+                    radius: 12
+                    enabled: presetsEnabled
+                    opacity: enabled ? 1 : 0.45
+                    color: selected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
+                                    : (mouseArea.containsMouse ? Theme.surfaceHi : "transparent")
+                    border.width: selected || activeFocus ? 2 : 1
+                    border.color: selected || activeFocus
+                                  ? Theme.accent : Theme.line
+                    activeFocusOnTab: enabled
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.label
+                    Accessible.description: "RGB preset " + modelData.label
+
+                    Keys.onReturnPressed: card.selectedRgbEffect = modelData.name
+                    Keys.onEnterPressed: card.selectedRgbEffect = modelData.name
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        RowLayout {
+                            Layout.alignment: Qt.AlignHCenter
+                            spacing: 4
+
+                            Repeater {
+                                model: parent.parent.parent.modelData.leds
+
+                                delegate: Rectangle {
+                                    required property var modelData
+
+                                    width: 13
+                                    height: 13
+                                    radius: 6.5
+                                    color: modelData
+                                    border.width: 1
+                                    border.color: Qt.rgba(0, 0, 0, 0.35)
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: parent.parent.modelData.label
+                            color: parent.parent.selected ? Theme.accent : Theme.muted
+                            font.family: Theme.ui
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    MouseArea {
+                        id: mouseArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: card.selectedRgbEffect = parent.modelData.name
+                    }
+                }
+            }
         }
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            ComboBox {
-                id: rgbEffect
-                objectName: "rgbEffectSelector"
+
+            Text {
                 Layout.fillWidth: true
-                Accessible.name: "Experimental lighting effect"
-                model: ["StaticSingle", "Breathing", "Wave", "Rainbow", "Flash", "Streaming", "StaticMulti", "Rotation"]
-                enabled: backend.connected && backend.experimentalRgbEffects && !backend.smartMode
+                text: !backend.experimentalRgbEffects
+                      ? "Connect over USB to enable RGB presets."
+                      : (backend.transport === "bluetooth"
+                         ? "Effects upload over USB only; on Bluetooth the daemon rejects the upload without touching the fan."
+                         : "Your fan mode is preserved when an effect is sent.")
+                color: Theme.muted
+                font.family: Theme.ui
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
             }
+
             Button {
                 objectName: "rgbEffectSend"
                 text: "Send effect…"
-                Accessible.name: "Send experimental lighting effect"
-                enabled: backend.connected && backend.experimentalRgbEffects && !backend.smartMode
+                Accessible.name: "Send RGB preset"
+                enabled: backend.connected && backend.experimentalRgbEffects
                 onClicked: rgbConfirmation.open()
             }
-        }
-        Text {
-            objectName: "rgbEffectAutoWarning"
-            Layout.fillWidth: true
-            visible: backend.connected && backend.experimentalRgbEffects && backend.smartMode
-            text: "RGB effects are unavailable in Auto. No effect will be sent or change cooling mode."
-            color: Theme.muted
-            wrapMode: Text.WordWrap
         }
 
         RowLayout {

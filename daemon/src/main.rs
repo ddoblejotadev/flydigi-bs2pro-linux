@@ -22,7 +22,9 @@ use thiserror::Error;
 
 use flydigi_bs2pro_linux_daemon::command::Gear;
 use flydigi_bs2pro_linux_daemon::control::{self, ControllerState, Decision};
-use flydigi_bs2pro_linux_daemon::operations::{Backend, Operation, Outcome, Owner, SubmitError};
+use flydigi_bs2pro_linux_daemon::operations::{
+    Backend, ExecuteError, Operation, Outcome, Owner, SubmitError,
+};
 use flydigi_bs2pro_linux_daemon::rgb_presets::{Effect, Preset, Rgb};
 use flydigi_bs2pro_linux_daemon::session::{
     execute_set_gear, execute_set_manual, execute_set_rgb_effect, execute_set_rgb_power,
@@ -138,7 +140,8 @@ impl Backend for HardwareBackend {
         self.startup_recovery_with_status(wake_and_status())
     }
 
-    fn execute(&mut self, operation: Operation) -> Result<String, String> {
+    fn execute(&mut self, operation: Operation) -> Result<String, ExecuteError> {
+        let failed = |error: String| ExecuteError::Failed(error);
         let status = match operation {
             Operation::Status => wake_and_status(),
             Operation::Gear(index, rpm) => {
@@ -147,29 +150,28 @@ impl Backend for HardwareBackend {
                     1 => Gear::Standard,
                     2 => Gear::Strong,
                     3 => Gear::Overclock,
-                    _ => return Err("invalid gear".into()),
+                    _ => return Err(ExecuteError::NotSent("invalid gear".into())),
                 };
-                execute_set_gear(gear, rpm)?
+                execute_set_gear(gear, rpm).map_err(failed)?
             }
-            Operation::Manual(rpm) => execute_set_manual(rpm)?,
+            Operation::Manual(rpm) => execute_set_manual(rpm).map_err(failed)?,
             Operation::Automatic => wake_and_status(),
-            Operation::RgbEffect(preset) => execute_set_rgb_effect(preset)?,
-            Operation::Rgb(enabled) => {
-                let before = wake_and_status();
-                if !rgb_cooling_confirmed(&before) {
-                    return Err("cooling state must be confirmed before RGB mutation".into());
-                }
-                let after = execute_set_rgb_power(enabled)?;
-                if !rgb_cooling_confirmed(&after) {
-                    return Err(
-                        "RGB readback confirmed but cooling mode or target is not safe".into(),
-                    );
-                }
-                after
+            // Session owns the cooling baseline: it snapshots the mode,
+            // writes, then restores and verifies it if the firmware flipped
+            // it. Pre-write refusals stay NotSent so Host Auto survives.
+            Operation::RgbEffect(preset) => {
+                execute_set_rgb_effect(preset).map_err(ExecuteError::from)?
             }
-            Operation::Recover => return Err("recovery must use the actor-owned route".into()),
+            Operation::Rgb(enabled) => {
+                execute_set_rgb_power(enabled).map_err(ExecuteError::from)?
+            }
+            Operation::Recover => {
+                return Err(ExecuteError::NotSent(
+                    "recovery must use the actor-owned route".into(),
+                ))
+            }
         };
-        serde_json::to_string(&status).map_err(|error| error.to_string())
+        serde_json::to_string(&status).map_err(|error| failed(error.to_string()))
     }
 
     fn recover(&mut self) -> Result<String, String> {
@@ -213,9 +215,6 @@ fn decode_operation(
         Err(SubmitError::Backend(error)) => Err(error),
         Err(SubmitError::InsufficientTime) => {
             Err("experimental RGB was not started: insufficient execution time remains".into())
-        }
-        Err(SubmitError::ManualCoolingRequired) => {
-            Err("experimental RGB requires Manual cooling; Auto remains enabled".into())
         }
         Err(SubmitError::Timeout | SubmitError::Uncertain) => Err(
             "operation outcome unknown; cooling recovery required before another command".into(),
@@ -303,7 +302,9 @@ fn write_json<T: serde::Serialize>(stream: &mut UnixStream, value: &T) -> Result
 fn handle_connection_with_features(
     mut stream: UnixStream,
     owner: Arc<Owner>,
-    experimental_rgb_effects: bool,
+    // Legacy startup flag, accepted for compatibility and intentionally
+    // ignored: capability is advertised from the live transport instead.
+    _experimental_rgb_effects: bool,
 ) -> Result<(), DaemonError> {
     // Keep command and subscription connections alive: the GUI sends multiple
     // newline-delimited requests over each Unix socket.
@@ -425,7 +426,7 @@ fn handle_connection_with_features(
                         "transport": status["transport"],
                         "lighting": status["lighting"],
                         "strip_on": status["strip_on"],
-                        "experimental_rgb_effects": experimental_rgb_effects,
+                        "experimental_rgb_effects": status["transport"].as_str() == Some("cable"),
                         "revision": status["revision"],
                         "demands": status["demands"],
                     });
@@ -486,13 +487,6 @@ fn handle_connection_with_features(
                     .and_then(|value| value.get("mode"))
                     .and_then(serde_json::Value::as_str);
                 if mode_name == Some("effect") {
-                    if !experimental_rgb_effects {
-                        write_json(
-                            &mut stream,
-                            &serde_json::json!({"reply":"error","message":"experimental RGB effects are disabled at daemon startup"}),
-                        )?;
-                        continue;
-                    }
                     if request
                         .get("experimental")
                         .and_then(serde_json::Value::as_bool)
@@ -753,7 +747,7 @@ fn main() {
         match argument.as_str() {
             "--experimental-rgb-effects" => experimental_rgb_effects = true,
             "--help" | "-h" => {
-                println!("Usage: flydigi-bs2pro-linux-daemon [--experimental-rgb-effects]\n\nExperimental RGB effects are disabled by default. Enabling this flag permits set_lighting effect requests that also set experimental:true. Host Auto rejects effects before HID writes and remains enabled. A BS2 Pro live trial showed no visible effect and changed Auto to Manual; do not repeat until the model-specific route and transient cooling are measured. This is an unverified Linux endpoint hypothesis; 0x43 may replace saved lighting in flash, fan RPM may transiently fall to zero, and effects have no readback.");
+                println!("Usage: flydigi-bs2pro-linux-daemon [--experimental-rgb-effects]\n\nRGB lighting is part of the daemon: strip on/off (0x46 with 0x45 readback) and experimental effects (set_lighting effect requests that also set experimental:true, USB cable on BS2 Pro only) snapshot the cooling mode first and restore and verify it afterwards if the firmware changed it, so Auto is preserved. The --experimental-rgb-effects flag is accepted for compatibility and no longer changes behavior. This remains an unverified Linux endpoint hypothesis; 0x43 may replace saved lighting in flash, fan RPM may transiently fall to zero during the write, and effects have no readback.");
                 return;
             }
             _ => {
@@ -773,7 +767,7 @@ mod tests {
     use super::{
         auto_tick_connection, bind_listener, cooling_recovery_confirmed, default_socket_in,
         handle_connection_with_features, rgb_cooling_confirmed, timeout_for_operation, Backend,
-        DaemonError, Effect, HardwareBackend, Operation, Owner, Preset, Rgb,
+        DaemonError, Effect, ExecuteError, HardwareBackend, Operation, Owner, Preset, Rgb,
     };
     use flydigi_bs2pro_linux_daemon::session::StatusResponse;
     use std::fs;
@@ -811,16 +805,16 @@ mod tests {
         fn auto_state_changed(&mut self, enabled: bool) {
             self.auto_changes.lock().unwrap().push(enabled);
         }
-        fn execute(&mut self, operation: Operation) -> Result<String, String> {
+        fn execute(&mut self, operation: Operation) -> Result<String, ExecuteError> {
             self.events.lock().unwrap().push(operation.clone());
             if operation == Operation::Status && self.fail_status_once.swap(false, Ordering::SeqCst)
             {
-                return Err("injected status failure".into());
+                return Err(ExecuteError::Failed("injected status failure".into()));
             }
             if matches!(operation, Operation::RgbEffect(_))
                 && self.fail_effect_once.swap(false, Ordering::SeqCst)
             {
-                return Err("injected missing effect ACK".into());
+                return Err(ExecuteError::Failed("injected missing effect ACK".into()));
             }
             Ok(serde_json::json!({
                 "reply":"status", "model":"BS2 Pro", "connected":true,
@@ -835,6 +829,7 @@ mod tests {
         fn recover(&mut self) -> Result<String, String> {
             self.events.lock().unwrap().push(Operation::Recover);
             self.execute(Operation::Status)
+                .map_err(|error| error.to_string())
         }
         fn auto_tick(&mut self) -> Result<(), String> {
             Ok(())
@@ -867,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn effect_route_requires_startup_and_request_opt_ins_and_valid_symbolic_name() {
+    fn effect_route_requires_request_opt_in_and_valid_symbolic_name() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let owner = Arc::new(Owner::start(
             FakeBackend::new(events.clone()),
@@ -876,13 +871,8 @@ mod tests {
         ));
         for (request, enabled, expected) in [
             (
-                r#"{"request":"set_lighting","lighting":{"mode":{"mode":"effect"},"effect":"Rainbow"},"experimental":true}"#,
-                false,
-                "experimental RGB effects are disabled at daemon startup",
-            ),
-            (
                 r#"{"request":"set_lighting","lighting":{"mode":{"mode":"effect"},"effect":"Rainbow"}}"#,
-                true,
+                false,
                 "experimental RGB effects require experimental:true",
             ),
             (
@@ -944,29 +934,76 @@ mod tests {
     }
 
     #[test]
-    fn experimental_effect_in_auto_is_rejected_without_losing_auto_or_writing() {
+    fn strip_power_in_manual_executes_through_owner() {
+        for (mode, enabled) in [("static", true), ("off", false)] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let owner = Arc::new(Owner::start(
+                FakeBackend::new(events.clone()),
+                8,
+                Duration::from_secs(10),
+            ));
+            let request = format!(r#"{{"request":"set_lighting","lighting":{{"mode":{{"mode":"{mode}"}}}}}}"#);
+            let response = ipc(owner.clone(), &request);
+            assert_eq!(response["reply"], "ok", "{response}");
+            assert_eq!(response["readback_confirmed"], true);
+            assert_eq!(ipc(owner, r#"{"request":"status"}"#)["host_auto"], false);
+            assert_eq!(
+                *events.lock().unwrap(),
+                [Operation::Rgb(enabled), Operation::Status]
+            );
+        }
+    }
+
+    #[test]
+    fn strip_power_in_auto_executes_without_losing_auto() {
+        for (mode, enabled) in [("static", true), ("off", false)] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let fake = FakeBackend::new(events.clone());
+            let auto_changes = fake.auto_changes.clone();
+            let owner = Arc::new(Owner::start(fake, 8, Duration::from_secs(10)));
+            assert_eq!(ipc(owner.clone(), r#"{"request":"set_automatic"}"#)["reply"], "ok");
+            let request = format!(r#"{{"request":"set_lighting","lighting":{{"mode":{{"mode":"{mode}"}}}}}}"#);
+            let response = ipc(owner.clone(), &request);
+            assert_eq!(response["reply"], "ok", "{response}");
+            assert_eq!(ipc(owner.clone(), r#"{"request":"status"}"#)["host_auto"], true);
+            assert_eq!(*auto_changes.lock().unwrap(), [true]);
+            assert!(
+                events
+                    .lock()
+                    .unwrap()
+                    .contains(&Operation::Rgb(enabled)),
+                "strip op must reach the backend: {:?}",
+                events.lock().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn experimental_effect_in_auto_executes_without_losing_auto() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let fake = FakeBackend::new(events.clone());
         let auto_changes = fake.auto_changes.clone();
         let owner = Arc::new(Owner::start(fake, 8, Duration::from_secs(10)));
         assert_eq!(ipc(owner.clone(), r#"{"request":"set_automatic"}"#)["reply"], "ok");
         assert_eq!(ipc(owner.clone(), r#"{"request":"status"}"#)["host_auto"], true);
-        let before = events.lock().unwrap().clone();
         let response = ipc_feature(
             owner.clone(),
             r#"{"request":"set_lighting","lighting":{"mode":{"mode":"effect"},"effect":"Rainbow"},"experimental":true}"#,
-            true,
+            false,
         );
-        assert_eq!(
-            response,
-            serde_json::json!({"reply":"error","message":"experimental RGB requires Manual cooling; Auto remains enabled"})
-        );
+        assert_eq!(response["reply"], "ok", "{response}");
+        assert_eq!(response["experimental"], true);
         assert_eq!(ipc(owner.clone(), r#"{"request":"status"}"#)["host_auto"], true);
         assert_eq!(*auto_changes.lock().unwrap(), [true]);
-        let after = events.lock().unwrap();
-        assert_eq!(after.len(), before.len() + 1); // Only the explicit status read is new.
-        assert_eq!(&after[..before.len()], before.as_slice());
-        assert_eq!(after.last(), Some(&Operation::Status));
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|op| matches!(op, Operation::RgbEffect(_))),
+            "effect must reach the backend in Auto: {:?}",
+            events.lock().unwrap()
+        );
     }
 
     #[test]
@@ -1004,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn status_advertises_experimental_rgb_capability_only_when_startup_enabled() {
+    fn status_advertises_experimental_rgb_capability_on_cable_without_startup_flag() {
         let owner_off = Arc::new(Owner::start(
             FakeBackend::new(Arc::new(Mutex::new(Vec::new()))),
             8,
@@ -1015,9 +1052,11 @@ mod tests {
             8,
             Duration::from_secs(10),
         ));
+        // The fake status reports transport "cable", so the capability is
+        // advertised regardless of the legacy startup flag value.
         assert_eq!(
             ipc_feature(owner_off, r#"{"request":"status"}"#, false)["experimental_rgb_effects"],
-            false
+            true
         );
         assert_eq!(
             ipc_feature(owner_on, r#"{"request":"subscribe"}"#, true)["experimental_rgb_effects"],

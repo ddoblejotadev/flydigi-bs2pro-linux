@@ -1,5 +1,7 @@
 #include "backend.h"
 
+#include <functional>
+
 #include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -31,11 +33,32 @@ private slots:
         QVERIFY2(!engine.rootObjects().isEmpty(), "Main.qml failed to load");
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
         QVERIFY(window);
+        window->resize(1100, 1400);
         window->show();
         QTest::qWait(100);
         QVERIFY2(window->findChild<QObject *>(QStringLiteral("stripSwitch")),
                  "verified lighting switch must remain available");
-        auto *selector = window->findChild<QObject *>(QStringLiteral("rgbEffectSelector"));
+        // Repeater delegates belong to the visual tree, not necessarily the
+        // QObject tree (same helper strategy as cooling_ui_test).
+        auto *controls = qobject_cast<QQuickItem *>(
+            window->findChild<QObject *>(QStringLiteral("coolingControls")));
+        QVERIFY(controls);
+        QObject *selector = nullptr;
+        const std::function<void(QQuickItem *)> walk = [&](QQuickItem *parent) {
+            if (selector || !parent)
+                return;
+            if (parent->objectName() == QStringLiteral("rgbPreset_Rainbow")) {
+                selector = parent;
+                return;
+            }
+            for (auto *child : parent->childItems())
+                walk(child);
+        };
+        for (int attempt = 0; attempt < 50 && !selector; ++attempt) {
+            walk(controls);
+            if (!selector)
+                QTest::qWait(100);
+        }
         auto *send = window->findChild<QObject *>(QStringLiteral("rgbEffectSend"));
         QVERIFY(selector);
         QVERIFY(send);

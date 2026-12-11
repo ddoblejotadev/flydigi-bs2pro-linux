@@ -224,42 +224,41 @@ private slots:
     {
         view->resize(640, 1200);
         report({{"reply", "status"}, {"connected", true}});
-        QVERIFY(item("rgbEffectSelector"));
-        QVERIFY(!item("rgbEffectSelector")->isEnabled());
+        QVERIFY(item("rgbPreset_Rainbow"));
+        QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
         QVERIFY(!item("rgbEffectSend")->isEnabled());
         QCOMPARE(requests.size(), 0);
 
+        // Capability on a USB cable: presets are integrated and selectable
+        // even while the device reports Smart/Auto cooling.
         report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
-                {"smart_mode", true}, {"fixed_gear", false}});
+                {"smart_mode", true}, {"fixed_gear", false}, {"transport", "cable"}});
         QVERIFY(backend->smartMode());
-        QVERIFY(!item("rgbEffectSelector")->isEnabled());
-        QVERIFY(!item("rgbEffectSend")->isEnabled());
-        QVERIFY(item("rgbEffectAutoWarning") && item("rgbEffectAutoWarning")->isVisible());
-        QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("Rainbow")));
-        QVERIFY(requests.isEmpty());
-        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
-                {"smart_mode", false}, {"fixed_gear", true}});
-        QVERIFY(item("rgbEffectSelector")->isEnabled());
+        QVERIFY(item("rgbPreset_Rainbow")->isEnabled());
         QVERIFY(item("rgbEffectSend")->isEnabled());
+        click("rgbPreset_Rainbow");
         auto *confirmation = view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation"));
         QVERIFY(confirmation);
         click("rgbEffectSend");
         QTRY_VERIFY(confirmation->property("visible").toBool());
-        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
-                {"smart_mode", true}, {"fixed_gear", false}});
-        QVERIFY(confirmation->property("visible").toBool());
-        QVERIFY(!item("rgbEffectConfirm")->isEnabled());
-        auto *autoWarning = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
-        QVERIFY(autoWarning);
-        QVERIFY(autoWarning->property("text").toString().contains("Auto cooling remains enabled"));
-        QVERIFY(requests.isEmpty());
-        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
-                {"smart_mode", false}, {"fixed_gear", true}});
         QVERIFY(item("rgbEffectConfirm")->isEnabled());
-        QTest::keyClick(view.get(), Qt::Key_Escape);
-        QTRY_VERIFY(!confirmation->property("visible").toBool());
+        auto *autoText = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
+        QVERIFY(autoText);
+        QVERIFY(!autoText->property("text").toString().contains("Auto cooling remains enabled"));
         QVERIFY(requests.isEmpty());
+        auto *confirmButton = qobject_cast<QQuickItem *>(
+            view->findChild<QObject *>(QStringLiteral("rgbEffectConfirm")));
+        QVERIFY(confirmButton);
+        const auto position = confirmButton->mapToScene(
+            QPointF(confirmButton->width() / 2, confirmButton->height() / 2)).toPoint();
+        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.last(), QByteArray(
+            "{\"experimental\":true,\"lighting\":{\"effect\":\"Rainbow\",\"mode\":{\"mode\":\"effect\"}},\"request\":\"set_lighting\"}\n"));
+        QTRY_VERIFY(!confirmation->property("visible").toBool());
 
+        // Capability revoked while the dialog is open: Send once disables
+        // and explains, and restoring capability never sends by itself.
         click("rgbEffectSend");
         QTRY_VERIFY(confirmation->property("visible").toBool());
         report({{"reply", "status"}, {"connected", true}}); // Missing capability revokes the gate.
@@ -269,22 +268,14 @@ private slots:
         auto *confirmationText = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
         QVERIFY(confirmationText);
         QVERIFY(confirmationText->property("text").toString().contains("Not sent: experimental lighting is unavailable."));
-        QVERIFY(requests.isEmpty());
+        QCOMPARE(requests.size(), 1);
         report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
         QVERIFY(confirmation->property("visible").toBool());
         QVERIFY(item("rgbEffectConfirm")->isEnabled());
-        QVERIFY(requests.isEmpty()); // Restoring capability never auto-sends.
-        auto *confirmButton = qobject_cast<QQuickItem *>(
-            view->findChild<QObject *>(QStringLiteral("rgbEffectConfirm")));
-        QVERIFY(confirmButton);
-        QVERIFY(confirmButton->isEnabled());
-        const auto position = confirmButton->mapToScene(
-            QPointF(confirmButton->width() / 2, confirmButton->height() / 2)).toPoint();
-        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
-        QTRY_COMPARE(requests.size(), 1);
-        QCOMPARE(requests.last(), QByteArray(
-            "{\"experimental\":true,\"lighting\":{\"effect\":\"StaticSingle\",\"mode\":{\"mode\":\"effect\"}},\"request\":\"set_lighting\"}\n"));
+        QCOMPARE(requests.size(), 1); // Restoring capability never auto-sends.
+        QTest::keyClick(view.get(), Qt::Key_Escape);
         QTRY_VERIFY(!confirmation->property("visible").toBool());
+        QCOMPARE(requests.size(), 1);
 
         report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
         QVERIFY(!backend->experimentalRgbEffects());
@@ -313,6 +304,7 @@ private slots:
         auto *toggle = item("stripSwitch");
         QVERIFY(toggle);
         report({{"reply", "status"}, {"connected", true}});
+        QVERIFY(toggle->isEnabled());
         toggle->forceActiveFocus(Qt::TabFocusReason);
         QVERIFY(toggle->hasActiveFocus());
         QTest::keyClick(view.get(), Qt::Key_Space);
@@ -324,6 +316,7 @@ private slots:
         QTRY_COMPARE(requests.size(), 2);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":100,\"indicators\":true,\"mode\":{\"mode\":\"off\"}},\"request\":\"set_lighting\"}\n"));
+        QVERIFY(!toggle->property("checked").toBool());
         report({{"reply", "status"}, {"connected", false}});
         QVERIFY(!toggle->isEnabled());
         QSignalSpy changed(backend.get(), &Backend::changed);
