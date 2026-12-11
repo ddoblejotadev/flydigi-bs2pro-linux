@@ -279,30 +279,50 @@ private slots:
         QVERIFY(requests.last().contains("\"effect\":\"StaticSingle\""));
         QVERIFY(requests.last().contains("\"colors\":[{\"b\":255,\"g\":0,\"r\":0}]"));
 
-        // Editor dialog: opens per preset, reset clears its override.
+        // Editor dialog: HSV picker recolors the selected chip, name +
+        // Apply saves it, and the card badge shows the saved name.
         click("presetEdit_StaticSingle");
         auto *editor = view->findChild<QObject *>(QStringLiteral("presetEditorDialog"));
         QVERIFY(editor);
         QTRY_VERIFY(editor->property("visible").toBool());
         QVERIFY(item("presetEditorReset"));
         QVERIFY(item("presetEditorApply"));
+        QVERIFY(item("presetPicker"));
+        QVERIFY(item("presetPickerHue"));
+        auto *hue = item("presetPickerHue");
+        const QPoint huePos = hue->mapToScene(QPointF(2, hue->height() / 2)).toPoint();
+        QTest::mousePress(view.get(), Qt::LeftButton, Qt::NoModifier, huePos);
+        QTest::mouseRelease(view.get(), Qt::LeftButton, Qt::NoModifier, huePos);
+        const QVariantList draft = editor->property("draftColors").toList();
+        QVERIFY(!draft.isEmpty());
+        QVERIFY(draft.first().toString() != QStringLiteral("#0000FF"));
+        item("presetEditorName")->setProperty("text", QStringLiteral("Azul pro"));
+        click("presetEditorApply");
+        QTRY_COMPARE(requests.size(), 4);
+        QVERIFY(requests.last().contains("\"effect\":\"StaticSingle\""));
+        QCOMPARE(item("presetBadge_StaticSingle")->property("text").toString(),
+                 QStringLiteral("Azul pro"));
+        click("presetEdit_StaticSingle");
+        QTRY_VERIFY(editor->property("visible").toBool());
         click("presetEditorReset");
         QVERIFY(!backend->hasPresetColorOverride(QStringLiteral("StaticSingle")));
+        QCOMPARE(item("presetBadge_StaticSingle")->property("text").toString(),
+                 QStringLiteral("Default"));
         QTest::keyClick(view.get(), Qt::Key_Escape);
         QTRY_VERIFY(!editor->property("visible").toBool());
-        QCOMPARE(requests.size(), 3);
+        QCOMPARE(requests.size(), 4);
 
         // Capability revoked: cards disable and taps send nothing.
         report({{"reply", "status"}, {"connected", true}});
         QVERIFY(!backend->experimentalRgbEffects());
         QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
         QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
-        QCOMPARE(requests.size(), 3);
+        QCOMPARE(requests.size(), 4);
 
         report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
         QVERIFY(!backend->experimentalRgbEffects());
         QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
-        QCOMPARE(requests.size(), 3);
+        QCOMPARE(requests.size(), 4);
     }
 
     void curvePresetSelectionEngagesAuto()

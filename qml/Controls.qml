@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import FlydigiSpace
 
 /// Everything that changes what the cooler does: the speed, the stored gears,
@@ -36,6 +35,7 @@ Rectangle {
         property var previewColors: []
         property int previewSlot: 0
         property int selectedChip: 0
+        property int draftSpeed: 95
 
         function refreshPreview() {
             previewColors = backend.presetPreviewFrame(effect, draftColors, previewSlot);
@@ -44,33 +44,70 @@ Rectangle {
         function openFor(name) {
             effect = name;
             draftColors = backend.presetColorList(name);
+            draftSpeed = backend.presetSpeedFor(name);
+            presetNameField.text = backend.presetCustomName(name);
             selectedChip = 0;
             previewSlot = 0;
             refreshPreview();
+            syncPickerFromChip();
             open();
         }
 
+        function hsvToHex(h, s, v) {
+            h = ((h % 360) + 360) % 360;
+            s /= 100;
+            v /= 100;
+            var c = v * s;
+            var x = c * (1 - Math.abs((h / 60) % 2 - 1));
+            var m = v - c;
+            var r = 0, g = 0, b = 0;
+            if (h < 60) { r = c; g = x; }
+            else if (h < 120) { r = x; g = c; }
+            else if (h < 180) { g = c; b = x; }
+            else if (h < 240) { g = x; b = c; }
+            else if (h < 300) { r = x; b = c; }
+            else { r = c; b = x; }
+            function ch(t) {
+                return Math.round((t + m) * 255).toString(16).padStart(2, "0").toUpperCase();
+            }
+            return "#" + ch(r) + ch(g) + ch(b);
+        }
+
+        function syncPickerFromChip() {
+            var hex = draftColors[selectedChip] || "#FFFFFF";
+            var col = Qt.color(hex);
+            var mx = Math.max(col.r, col.g, col.b);
+            var mn = Math.min(col.r, col.g, col.b);
+            var d = mx - mn;
+            var h = 0;
+            if (d > 0) {
+                if (mx === col.r) h = ((col.g - col.b) / d) % 6;
+                else if (mx === col.g) h = (col.b - col.r) / d + 2;
+                else h = (col.r - col.g) / d + 4;
+                h *= 60;
+                if (h < 0) h += 360;
+            }
+            hueSlider.value = h;
+            satSlider.value = mx > 0 ? d / mx * 100 : 0;
+            valSlider.value = mx * 100;
+        }
+
+        function applyPicker() {
+            if (selectedChip < 0 || selectedChip >= draftColors.length)
+                return;
+            var updated = draftColors.slice();
+            updated[selectedChip] = hsvToHex(hueSlider.value, satSlider.value, valSlider.value);
+            draftColors = updated;
+            refreshPreview();
+        }
+
         Timer {
-            interval: Math.max(40, Math.min(1000, Math.round(9500 / Math.max(1, backend.rgbEffectSpeed))))
+            interval: Math.max(40, Math.min(1000, Math.round(9500 / Math.max(1, draftSpeed))))
             running: presetEditor.visible
             repeat: true
             onTriggered: {
                 presetEditor.previewSlot = (presetEditor.previewSlot + 1) % 10;
                 presetEditor.refreshPreview();
-            }
-        }
-
-        ColorDialog {
-            id: colorDialog
-
-            onAccepted: {
-                if (presetEditor.selectedChip >= 0
-                    && presetEditor.selectedChip < presetEditor.draftColors.length) {
-                    var updated = presetEditor.draftColors.slice();
-                    updated[presetEditor.selectedChip] = color.name().toUpperCase();
-                    presetEditor.draftColors = updated;
-                    presetEditor.refreshPreview();
-                }
             }
         }
 
@@ -119,15 +156,16 @@ Rectangle {
                 }
 
                 Slider {
+                    objectName: "presetEditorSpeed"
                     Layout.fillWidth: true
                     from: 1
                     to: 100
-                    value: backend.rgbEffectSpeed
-                    onMoved: backend.setRgbEffectSpeed(Math.round(value))
+                    value: presetEditor.draftSpeed
+                    onMoved: presetEditor.draftSpeed = Math.round(value)
                 }
 
                 Text {
-                    text: Math.round(backend.rgbEffectSpeed) + "%"
+                    text: Math.round(presetEditor.draftSpeed) + "%"
                     color: Theme.muted
                     font.family: Theme.ui
                     font.pixelSize: 12
@@ -165,8 +203,7 @@ Rectangle {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 presetEditor.selectedChip = parent.index;
-                                colorDialog.currentColor = parent.modelData;
-                                colorDialog.open();
+                                presetEditor.syncPickerFromChip();
                             }
                         }
                     }
@@ -200,6 +237,72 @@ Rectangle {
                                 presetEditor.refreshPreview();
                             }
                         }
+                    }
+                }
+            }
+
+            Rectangle {
+                objectName: "presetPicker"
+                Layout.fillWidth: true
+                radius: 12
+                color: Theme.surfaceHi
+                border.width: 1
+                border.color: Theme.line
+                implicitHeight: pickerColumn.implicitHeight + 16
+
+                ColumnLayout {
+                    id: pickerColumn
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 2
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            text: "Color"
+                            color: Theme.muted
+                            font.family: Theme.ui
+                            font.pixelSize: 12
+                        }
+
+                        Text {
+                            text: presetEditor.draftColors[presetEditor.selectedChip] || ""
+                            color: Theme.muted
+                            font.family: Theme.ui
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Slider {
+                        id: hueSlider
+                        objectName: "presetPickerHue"
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 360
+                        value: 0
+                        onMoved: presetEditor.applyPicker()
+                    }
+
+                    Slider {
+                        id: satSlider
+                        objectName: "presetPickerSaturation"
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 100
+                        value: 100
+                        onMoved: presetEditor.applyPicker()
+                    }
+
+                    Slider {
+                        id: valSlider
+                        objectName: "presetPickerValue"
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 100
+                        value: 100
+                        onMoved: presetEditor.applyPicker()
                     }
                 }
             }
@@ -266,6 +369,25 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 8
 
+                Text {
+                    text: "Name"
+                    color: Theme.muted
+                    font.family: Theme.ui
+                    font.pixelSize: 12
+                }
+
+                TextField {
+                    id: presetNameField
+                    objectName: "presetEditorName"
+                    Layout.fillWidth: true
+                    placeholderText: presetEditor.effect
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
                 Button {
                     objectName: "presetEditorReset"
                     text: "Reset default"
@@ -289,7 +411,7 @@ Rectangle {
                     text: "Apply"
                     highlighted: true
                     onClicked: {
-                        backend.setPresetColors(presetEditor.effect, presetEditor.draftColors);
+                        backend.setPresetColors(presetEditor.effect, presetEditor.draftColors, presetNameField.text.trim(), Math.round(presetEditor.draftSpeed));
                         if (backend.sendExperimentalRgbEffect(presetEditor.effect)) {
                             card.selectedRgbEffect = presetEditor.effect;
                             card.presetApplied = true;
@@ -917,7 +1039,7 @@ Rectangle {
 
                     objectName: "rgbPreset_" + modelData.name
                     Layout.fillWidth: true
-                    height: 60
+                    height: 68
                     radius: 12
                     enabled: presetsEnabled
                     opacity: enabled ? 1 : 0.45
@@ -972,6 +1094,19 @@ Rectangle {
                             color: parent.parent.selected ? Theme.accent : Theme.muted
                             font.family: Theme.ui
                             font.pixelSize: 12
+                        }
+
+                        Text {
+                            objectName: "presetBadge_" + parent.parent.modelData.name
+                            Layout.alignment: Qt.AlignHCenter
+                            text: {
+                                backend.presetOverridesVersion;
+                                var customName = backend.presetCustomName(parent.parent.modelData.name);
+                                return customName.length > 0 ? customName : "Default";
+                            }
+                            color: Theme.muted
+                            font.family: Theme.ui
+                            font.pixelSize: 9
                         }
                     }
 
