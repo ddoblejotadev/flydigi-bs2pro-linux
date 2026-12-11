@@ -102,7 +102,7 @@ Rectangle {
         }
 
         Timer {
-            interval: Math.max(40, Math.min(1000, Math.round(9500 / Math.max(1, draftSpeed))))
+            interval: Math.max(40, Math.min(1000, Math.round(9500 / Math.max(1, presetEditor.draftSpeed))))
             running: presetEditor.visible
             repeat: true
             onTriggered: {
@@ -191,6 +191,7 @@ Rectangle {
                         required property var modelData
                         required property int index
 
+                        objectName: "presetChip_" + index
                         width: 30
                         height: 30
                         radius: 15
@@ -275,34 +276,127 @@ Rectangle {
                         }
                     }
 
-                    Slider {
-                        id: hueSlider
-                        objectName: "presetPickerHue"
+                    RowLayout {
                         Layout.fillWidth: true
-                        from: 0
-                        to: 360
-                        value: 0
-                        onMoved: presetEditor.applyPicker()
+                        spacing: 8
+
+                        Text {
+                            text: "Hue"
+                            color: Theme.muted
+                            font.family: Theme.ui
+                            font.pixelSize: 12
+                        }
+
+                        Slider {
+                            id: hueSlider
+                            objectName: "presetPickerHue"
+                            Layout.fillWidth: true
+                            from: 0
+                            to: 360
+                            value: 0
+                            onMoved: {
+                                // A white/black chip has no chroma for Hue
+                                // to act on; raise it so the drag lands.
+                                if (satSlider.value <= 0)
+                                    satSlider.value = 100;
+                                if (valSlider.value <= 0)
+                                    valSlider.value = 100;
+                                presetEditor.applyPicker();
+                            }
+                        }
                     }
 
-                    Slider {
-                        id: satSlider
-                        objectName: "presetPickerSaturation"
+                    RowLayout {
                         Layout.fillWidth: true
-                        from: 0
-                        to: 100
-                        value: 100
-                        onMoved: presetEditor.applyPicker()
+                        spacing: 8
+
+                        Text {
+                            text: "Saturation"
+                            color: Theme.muted
+                            font.family: Theme.ui
+                            font.pixelSize: 12
+                        }
+
+                        Slider {
+                            id: satSlider
+                            objectName: "presetPickerSaturation"
+                            Layout.fillWidth: true
+                            from: 0
+                            to: 100
+                            value: 100
+                            onMoved: {
+                                if (valSlider.value <= 0)
+                                    valSlider.value = 100;
+                                presetEditor.applyPicker();
+                            }
+                        }
                     }
 
-                    Slider {
-                        id: valSlider
-                        objectName: "presetPickerValue"
+                    RowLayout {
                         Layout.fillWidth: true
-                        from: 0
-                        to: 100
-                        value: 100
-                        onMoved: presetEditor.applyPicker()
+                        spacing: 8
+
+                        Text {
+                            text: "Brightness"
+                            color: Theme.muted
+                            font.family: Theme.ui
+                            font.pixelSize: 12
+                        }
+
+                        Slider {
+                            id: valSlider
+                            objectName: "presetPickerValue"
+                            Layout.fillWidth: true
+                            from: 0
+                            to: 100
+                            value: 100
+                            onMoved: presetEditor.applyPicker()
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: [
+                                { name: "White", value: "#FFFFFF" },
+                                { name: "Red", value: "#FF0000" },
+                                { name: "Orange", value: "#FF7F00" },
+                                { name: "Yellow", value: "#FFFF00" },
+                                { name: "Green", value: "#00FF00" },
+                                { name: "Blue", value: "#0074FF" },
+                                { name: "Violet", value: "#8B5CF6" },
+                                { name: "Black", value: "#000000" }
+                            ]
+
+                            delegate: Rectangle {
+                                required property var modelData
+
+                                objectName: "presetSwatch_" + modelData.name.toLowerCase()
+                                width: 24
+                                height: 24
+                                radius: 12
+                                color: modelData.value
+                                border.width: 1
+                                border.color: Theme.line
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (presetEditor.selectedChip >= 0
+                                            && presetEditor.selectedChip < presetEditor.draftColors.length) {
+                                            var updated = presetEditor.draftColors.slice();
+                                            updated[presetEditor.selectedChip] = parent.modelData.value;
+                                            presetEditor.draftColors = updated;
+                                            presetEditor.syncPickerFromChip();
+                                            presetEditor.refreshPreview();
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

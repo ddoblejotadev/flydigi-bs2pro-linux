@@ -304,6 +304,21 @@ private slots:
                  QStringLiteral("Azul pro"));
         click("presetEdit_StaticSingle");
         QTRY_VERIFY(editor->property("visible").toBool());
+        // A fresh white chip must take color from the Hue slider alone:
+        // saturation starts at 0, so the picker raises it on hue drags.
+        click("presetEditorAdd");
+        QTest::qWait(150); // let the Flow layout settle after the new chip
+        click("presetChip_1");
+        QVERIFY(item("presetSwatch_blue"));
+        auto *hueSlider = item("presetPickerHue");
+        QVERIFY(hueSlider);
+        const QPoint hueRight = hueSlider->mapToScene(
+            QPointF(hueSlider->width() - 2, hueSlider->height() / 2)).toPoint();
+        QTest::mousePress(view.get(), Qt::LeftButton, Qt::NoModifier, hueRight);
+        QTest::mouseRelease(view.get(), Qt::LeftButton, Qt::NoModifier, hueRight);
+        const QVariantList draftAfterAdd = editor->property("draftColors").toList();
+        QVERIFY(draftAfterAdd.size() > 1);
+        QVERIFY(draftAfterAdd.at(1).toString() != QStringLiteral("#FFFFFF"));
         click("presetEditorReset");
         QVERIFY(!backend->hasPresetColorOverride(QStringLiteral("StaticSingle")));
         QCOMPARE(item("presetBadge_StaticSingle")->property("text").toString(),
