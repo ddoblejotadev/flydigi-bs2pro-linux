@@ -117,31 +117,36 @@ fn streaming(i: usize) -> Rgb {
     ][i % 6]
 }
 
-/// One renderer `Kt(s,e,t)` result: ten slots for each outer LED index `e`.
+/// Frame colors ported from the service `ConvertFrameColor` (the path
+/// `CoolerRepository.SetRgbConfig` actually uses): ten slots for each
+/// outer LED index `e`; `t` is LoopEnd+1. Rainbow/Streamer tables match
+/// the service helpers exactly.
 fn kt(p: &Preset, e: usize, t: usize) -> [Rgb; 10] {
     let first = p.colors.first().copied().unwrap_or(BLACK);
     std::array::from_fn(|a| match p.effect {
         Effect::Off => BLACK,
         Effect::StaticSingle => first,
-        Effect::Breathing if a < t && !p.colors.is_empty() => {
-            let c = p.colors[(a / 2).min(p.colors.len() - 1)];
-            if a % 2 == 0 {
-                c
+        Effect::Breathing => {
+            if p.colors.is_empty() || a > p.colors.len() * 2 || a % 2 == 0 {
+                BLACK
             } else {
-                scaled(c, 0.0)
+                p.colors[(a / 2) % p.colors.len()]
             }
         }
-        Effect::Breathing => BLACK,
-        Effect::Wave if a < t => {
-            let u = (a + e) % t;
-            let factor = if (u as f64) < t as f64 / 2.0 {
-                u as f64 / (t as f64 / 2.0)
+        Effect::Wave => {
+            if a >= t || t == 0 {
+                BLACK
             } else {
-                (t as f64 - u as f64) / (t as f64 / 2.0)
-            };
-            scaled(first, factor)
+                let idx = (a + e) % t;
+                let half = (t / 2).max(1);
+                let factor = if idx < half {
+                    idx as f64 / half as f64
+                } else {
+                    (t - idx) as f64 / half as f64
+                };
+                scaled(first, factor)
+            }
         }
-        Effect::Wave => BLACK,
         Effect::Rainbow if a < 7 => rainbow((a + e) % 7),
         Effect::Rainbow => BLACK,
         Effect::Flash => {
@@ -153,18 +158,31 @@ fn kt(p: &Preset, e: usize, t: usize) -> [Rgb; 10] {
         }
         Effect::Streaming if a < 6 => streaming((a + e) % 6),
         Effect::Streaming => BLACK,
-        Effect::StaticMulti if a == 0 && !p.colors.is_empty() => {
-            let count = p.colors.len().min(3);
-            let i = e % 3;
-            if i < count {
-                p.colors[i]
-            } else {
+        Effect::StaticMulti => {
+            if a != 0 || p.colors.is_empty() {
                 BLACK
+            } else {
+                let count = p.colors.len().min(3);
+                let i = e % 3;
+                if i < count {
+                    p.colors[i]
+                } else {
+                    BLACK
+                }
             }
         }
-        Effect::StaticMulti => BLACK,
-        Effect::Rotation if a < t && p.colors.len() > 1 => p.colors[a % p.colors.len()],
-        Effect::Rotation => first,
+        Effect::Rotation => {
+            if e >= 6 {
+                BLACK
+            } else {
+                p.colors
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| (6 + i - e) % 6 == a)
+                    .map(|(_, c)| *c)
+                    .unwrap_or(BLACK)
+            }
+        }
     })
 }
 
@@ -289,7 +307,9 @@ mod tests {
                 vec![red],
                 1,
                 vec![
-                    0, 2, 0, 1, 217, 50, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    // Service ConvertFrameColor: even slots black, odd slots
+                    // colors[(slot/2) % count]; slots past 2*count black.
+                    0, 2, 0, 1, 217, 50, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ],
             ),
@@ -344,8 +364,10 @@ mod tests {
                 vec![red, blue],
                 1,
                 vec![
-                    0, 2, 0, 5, 217, 50, 255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0,
-                    255, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0,
+                    // Service ConvertFrameColor rotation chase: colors[i]
+                    // lights LED e at slot a when (6 + i - e) % 6 == a.
+                    0, 2, 0, 5, 217, 50, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ],
             ),
         ];
