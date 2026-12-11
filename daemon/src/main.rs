@@ -200,7 +200,10 @@ impl Backend for HardwareBackend {
             // writes, then restores and verifies it if the firmware flipped
             // it. Pre-write refusals stay NotSent so Host Auto survives.
             Operation::RgbEffect(preset) => {
-                execute_set_rgb_effect(preset).map_err(ExecuteError::from)?
+                let status = execute_set_rgb_effect(preset).map_err(ExecuteError::from)?;
+                // The session powers the strip on before uploading.
+                self.strip_on = Some(true);
+                status
             }
             Operation::Rgb(enabled) => {
                 let status = execute_set_rgb_power(enabled).map_err(ExecuteError::from)?;

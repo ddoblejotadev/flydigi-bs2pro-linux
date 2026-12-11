@@ -352,6 +352,7 @@ bool Backend::sendExperimentalRgbEffect(const QString &effect)
     // frame delay (official defaults sit at proto speed 30-50), so map
     // percent inversely to the proto speed the daemon converts /10.
     const int protoSpeed = (101 - m_rgbEffectSpeed) * 10;
+    m_lightMode = QStringLiteral("effect");
     send(QJsonObject{{QStringLiteral("request"), QStringLiteral("set_lighting")},
         {QStringLiteral("lighting"), QJsonObject{
             {QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("effect")}}},

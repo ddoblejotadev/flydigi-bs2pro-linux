@@ -264,6 +264,8 @@ private slots:
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.last(), QByteArray(
             "{\"experimental\":true,\"lighting\":{\"effect\":\"Rainbow\",\"mode\":{\"mode\":\"effect\"},\"speed\":10},\"request\":\"set_lighting\"}\n"));
+        // The daemon powers the strip on for the upload; reflect that.
+        QVERIFY(backend->stripOn());
         QTRY_VERIFY(!confirmation->property("visible").toBool());
 
         // Capability revoked while the dialog is open: Send once disables
