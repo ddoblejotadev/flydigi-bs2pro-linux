@@ -63,6 +63,15 @@ fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
         && status.target_rpm == Some(rpm) && status.current_rpm.unwrap_or(0) > 0
 }
 
+fn auto_tick_connection(status: &StatusResponse) -> Result<bool, String> {
+    if status.connected { Ok(true) } else { Err("device disconnected during Auto cooling tick".into()) }
+}
+
+fn rgb_cooling_confirmed(status: &StatusResponse) -> bool {
+    status.connected && status.fixed_gear && status.smart_mode == Some(false)
+        && status.target_rpm.unwrap_or(0) > 0 && status.current_rpm.unwrap_or(0) > 0
+}
+
 impl HardwareBackend {
     fn new(resume_auto: bool) -> Self {
         Self { resume_auto, controller: ControllerState::default() }
@@ -82,19 +91,19 @@ impl HardwareBackend {
         self.controller = ControllerState::default();
         Ok(after)
     }
+
+    fn startup_recovery_with_status(&mut self, status: StatusResponse) -> Result<bool, String> {
+        if !status.connected { return Err("device not connected for startup cooling verification".into()); }
+        if !rgb_cooling_confirmed(&status) { self.recover_standard()?; }
+        Ok(self.resume_auto)
+    }
 }
 
 impl Backend for HardwareBackend {
     fn auto_state_changed(&mut self, enabled: bool) { persist_auto(enabled); }
 
     fn startup_recovery(&mut self) -> Result<bool, String> {
-        let status = wake_and_status();
-        if !status.connected { return Ok(self.resume_auto); }
-        if status.target_rpm.unwrap_or(0) == 0 || status.current_rpm.unwrap_or(0) == 0
-            || (status.smart_mode == Some(true) && !self.resume_auto) {
-            self.recover_standard()?;
-        }
-        Ok(self.resume_auto)
+        self.startup_recovery_with_status(wake_and_status())
     }
 
     fn execute(&mut self, operation: Operation) -> Result<String, String> {
@@ -109,12 +118,12 @@ impl Backend for HardwareBackend {
             Operation::Automatic => wake_and_status(),
             Operation::Rgb(enabled) => {
                 let before = wake_and_status();
-                if !before.connected || before.target_rpm.unwrap_or(0) == 0 || before.current_rpm.unwrap_or(0) == 0 {
+                if !rgb_cooling_confirmed(&before) {
                     return Err("cooling state must be confirmed before RGB mutation".into());
                 }
                 let after = execute_set_rgb_power(enabled)?;
-                if !after.connected || after.target_rpm.unwrap_or(0) == 0 || after.current_rpm.unwrap_or(0) == 0 {
-                    return Err("RGB readback confirmed but cooling target is not safe".into());
+                if !rgb_cooling_confirmed(&after) {
+                    return Err("RGB readback confirmed but cooling mode or target is not safe".into());
                 }
                 after
             }
@@ -133,8 +142,8 @@ impl Backend for HardwareBackend {
         let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
         let temperature = flydigi_bs2pro_linux_daemon::sensors::primary_temperature(&readings);
         let status = wake_and_status();
-        if !status.connected { return Ok(()); }
-        let status = if status.target_rpm.unwrap_or(0) == 0 || status.current_rpm.unwrap_or(0) == 0 {
+        if !auto_tick_connection(&status)? { return Ok(()); }
+        let status = if !rgb_cooling_confirmed(&status) {
             self.recover_standard()?
         } else { status };
         let supply = status.supply_max_rpm.unwrap_or(4000);
@@ -490,7 +499,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{bind_listener, cooling_recovery_confirmed, default_socket_in, handle_connection, Backend, DaemonError, Operation, Owner};
+    use super::{auto_tick_connection, bind_listener, cooling_recovery_confirmed, default_socket_in, handle_connection, rgb_cooling_confirmed, Backend, DaemonError, HardwareBackend, Operation, Owner};
     use flydigi_bs2pro_linux_daemon::session::StatusResponse;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
@@ -608,6 +617,58 @@ mod tests {
         status.target_rpm = Some(2400);
         status.smart_mode = Some(true);
         assert!(!cooling_recovery_confirmed(&status, 2400));
+    }
+
+    #[test]
+    fn disconnected_startup_does_not_resume_persisted_auto() {
+        assert!(HardwareBackend::new(true).startup_recovery_with_status(StatusResponse::disconnected()).is_err());
+        let mut safe = StatusResponse::disconnected();
+        safe.connected = true;
+        safe.fixed_gear = true;
+        safe.smart_mode = Some(false);
+        safe.target_rpm = Some(2400);
+        safe.current_rpm = Some(2400);
+        assert_eq!(HardwareBackend::new(true).startup_recovery_with_status(safe), Ok(true));
+    }
+
+    #[test]
+    fn disconnected_auto_tick_is_a_failure_not_a_successful_noop() {
+        let mut status = StatusResponse::disconnected();
+        assert!(auto_tick_connection(&status).is_err());
+        status.connected = true;
+        assert_eq!(auto_tick_connection(&status), Ok(true));
+    }
+
+    #[test]
+    fn rgb_requires_confirmed_fixed_cooling_mode_and_positive_rpm() {
+        let mut status = StatusResponse::disconnected();
+        status.connected = true;
+        status.fixed_gear = true;
+        status.smart_mode = Some(false);
+        status.target_rpm = Some(2400);
+        status.current_rpm = Some(2400);
+        assert!(rgb_cooling_confirmed(&status));
+        status.smart_mode = Some(true);
+        assert!(!rgb_cooling_confirmed(&status));
+        status.smart_mode = Some(false);
+        status.fixed_gear = false;
+        assert!(!rgb_cooling_confirmed(&status));
+        status.fixed_gear = true;
+        status.current_rpm = Some(0);
+        assert!(!rgb_cooling_confirmed(&status));
+        status.current_rpm = None;
+        assert!(!rgb_cooling_confirmed(&status));
+        status.current_rpm = Some(2400);
+        status.target_rpm = Some(0);
+        assert!(!rgb_cooling_confirmed(&status));
+        status.target_rpm = None;
+        assert!(!rgb_cooling_confirmed(&status));
+        status.target_rpm = Some(2400);
+        status.smart_mode = None;
+        assert!(!rgb_cooling_confirmed(&status));
+        status.smart_mode = Some(false);
+        status.connected = false;
+        assert!(!rgb_cooling_confirmed(&status));
     }
 
     #[test]

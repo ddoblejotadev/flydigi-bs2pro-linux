@@ -213,7 +213,7 @@ flydigi-bs2pro-linux --socket /path/to/daemon.sock
 
 ### A control appears inactive
 
-The UI waits for daemon readback. A request written to the socket is not treated as confirmation; wait for the next status response and inspect the daemon log. If the daemon reports `operation outcome unknown; cooling recovery required before another command`, do **not** repeat the timed-out mutation. A later status request attempts owner-serialized recovery; if it fails, stop using the controls and inspect the daemon log. This recovery does not prove the firmware avoided a transient zero-RPM state.
+The UI waits for daemon readback. A request written to the socket is not treated as confirmation; wait for the next status response and inspect the daemon log. If the daemon reports `operation outcome unknown; cooling recovery required before another command`, do **not** repeat the timed-out mutation. A later status request attempts owner-serialized recovery; if it fails, stop using the controls and inspect the daemon log. Startup or an Auto tick that cannot confirm a connected device disables persisted Auto; reconnecting alone does not silently re-enable it. RGB power changes require a confirmed fixed-gear cooling mode and positive RPM before and after, but this still does not prove the firmware avoided a transient zero-RPM state: **do not use the lighting switch until the coupling is fixed and physically retested**.
 
 ### Report a problem
 
