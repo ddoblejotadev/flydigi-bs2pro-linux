@@ -120,6 +120,33 @@ impl Drop for Owner {
     }
 }
 
+/// Consecutive Auto tick failures tolerated before Auto is declared
+/// failed. A single missed status window or USB hiccup must not switch
+/// the cooler from Auto to Manual on its own; persistent failure still
+/// fails closed at this bound.
+const TICK_FAILURE_LIMIT: u32 = 5;
+
+fn note_tick_result<B: Backend>(
+    backend: &mut B,
+    failures: &mut u32,
+    uncertain: &mut bool,
+    auto: &mut bool,
+    result: Result<(), String>,
+) {
+    match result {
+        Ok(()) => *failures = 0,
+        Err(_) => {
+            *failures += 1;
+            if *failures >= TICK_FAILURE_LIMIT {
+                *failures = 0;
+                *uncertain = true;
+                *auto = false;
+                backend.auto_state_changed(false);
+            }
+        }
+    }
+}
+
 fn run<B: Backend>(
     mut backend: B,
     rx: Receiver<Message>,
@@ -135,6 +162,7 @@ fn run<B: Backend>(
         }
     };
     let mut next_tick = Instant::now() + period;
+    let mut tick_failures = 0u32;
     let mut pending = VecDeque::new();
     loop {
         if stopping.load(Ordering::Acquire) {
@@ -165,11 +193,14 @@ fn run<B: Backend>(
             && !control_queued
             && !matches!(pending.front(), Some(Message::Stop))
         {
-            if backend.auto_tick().is_err() {
-                uncertain = true;
-                auto = false;
-                backend.auto_state_changed(false);
-            }
+            let tick_result = backend.auto_tick();
+            note_tick_result(
+                &mut backend,
+                &mut tick_failures,
+                &mut uncertain,
+                &mut auto,
+                tick_result,
+            );
             next_tick = Instant::now() + period;
             continue;
         }
@@ -262,10 +293,15 @@ fn run<B: Backend>(
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !uncertain && auto && backend.auto_tick().is_err() {
-                    uncertain = true;
-                    auto = false;
-                    backend.auto_state_changed(false);
+                if !uncertain && auto {
+                    let tick_result = backend.auto_tick();
+                    note_tick_result(
+                        &mut backend,
+                        &mut tick_failures,
+                        &mut uncertain,
+                        &mut auto,
+                        tick_result,
+                    );
                 }
                 next_tick = Instant::now() + period;
             }
@@ -293,6 +329,7 @@ mod tests {
         startup_auto: bool,
         startup_failure: bool,
         fail_tick: bool,
+        fail_ticks_remaining: Arc<AtomicUsize>,
         not_sent_rgb: Arc<AtomicBool>,
         tick_signal: Option<SyncSender<()>>,
     }
@@ -305,6 +342,7 @@ mod tests {
                 startup_auto: false,
                 startup_failure: false,
                 fail_tick: false,
+                fail_ticks_remaining: Arc::new(AtomicUsize::new(0)),
                 not_sent_rgb: Arc::new(AtomicBool::new(false)),
                 tick_signal: None,
             }
@@ -374,7 +412,17 @@ mod tests {
             if let Some(signal) = &self.tick_signal {
                 let _ = signal.try_send(());
             }
-            if self.fail_tick {
+            let transient = self
+                .fail_ticks_remaining
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    if n > 0 {
+                        Some(n - 1)
+                    } else {
+                        None
+                    }
+                })
+                .is_ok();
+            if self.fail_tick || transient {
                 Err("device disconnected during Auto tick".into())
             } else {
                 Ok(())
@@ -569,12 +617,17 @@ mod tests {
     fn failed_auto_tick_disables_and_persists_auto_before_next_request() {
         let mut fake = Fake::new();
         fake.fail_tick = true;
-        let (tick_tx, tick_rx) = mpsc::sync_channel(1);
-        fake.tick_signal = Some(tick_tx);
         let log = fake.clone();
         let owner = Owner::start(fake, 8, Duration::from_millis(5));
         submit(&owner, Operation::Automatic).unwrap();
-        tick_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        // Persistent tick failure eventually disables Auto (after the
+        // consecutive-failure threshold), never at the first failed tick.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline
+            && !log.events().iter().any(|event| event == "persist:false")
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(
             submit(&owner, Operation::Status),
             Err(SubmitError::Uncertain)
@@ -588,6 +641,36 @@ mod tests {
         assert!(
             tick < disabled,
             "Auto was not persisted disabled after a failed tick: {events:?}"
+        );
+    }
+
+    #[test]
+    fn transient_tick_failures_do_not_disable_auto() {
+        let mut fake = Fake::new();
+        fake.fail_ticks_remaining.store(2, Ordering::SeqCst);
+        let log = fake.clone();
+        let owner = Owner::start(fake, 8, Duration::from_millis(5));
+        submit(&owner, Operation::Automatic).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline
+            && log.events().iter().filter(|e| *e == "tick").count() < 6
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            log.events().iter().filter(|e| *e == "tick").count() >= 6,
+            "ticks stopped after transient failures: {:?}",
+            log.events()
+        );
+        assert!(
+            !log.events().iter().any(|e| e == "persist:false"),
+            "transient tick failures must not persist auto=false: {:?}",
+            log.events()
+        );
+        let outcome = submit(&owner, Operation::Status).unwrap();
+        assert!(
+            matches!(outcome, Outcome::Complete { host_auto: true, .. }),
+            "Host Auto must survive transient tick failures: {outcome:?}"
         );
     }
 

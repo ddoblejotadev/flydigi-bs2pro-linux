@@ -529,6 +529,14 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError
         let baseline = cooling_baseline(&before).ok_or_else(|| {
             RgbError::NotSent("cooling state must be confirmed before RGB mutation".into())
         })?;
+        // Power the strip on first: an uploaded effect is only observable
+        // while the strip is powered, and the official app drives strip
+        // power separately from the effect config. The cooling baseline
+        // check afterwards restores the mode if this write flips it.
+        let power = crate::command::encode_set_rgb_power(session.device.transport(), true);
+        session
+            .execute_reports(&power)
+            .map_err(|error| RgbError::Failed(error.to_string()))?;
         // Every report requires a positive ACK. Any failure returns without replay;
         // the Owner marks the outcome uncertain and gates later mutations.
         session

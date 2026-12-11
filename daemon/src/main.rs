@@ -65,6 +65,10 @@ fn persisted_auto() -> bool {
 struct HardwareBackend {
     resume_auto: bool,
     controller: ControllerState,
+    /// Last strip power confirmed by a lighting write. Status reports do
+    /// not query the strip (0x45) on every poll, so this cache keeps the
+    /// reported `strip_on` truthful between writes.
+    strip_on: Option<bool>,
 }
 
 fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
@@ -91,11 +95,22 @@ fn rgb_cooling_confirmed(status: &StatusResponse) -> bool {
         && status.current_rpm.unwrap_or(0) > 0
 }
 
+/// Confirmation for an Auto tick. The tick itself drives the cooler in
+/// realtime/manual mode, so a positive-RPM realtime state is a valid
+/// ticking state; requiring fixed gear here forced a Standard-gear
+/// recovery on every tick that set a manual target.
+fn tick_cooling_confirmed(status: &StatusResponse) -> bool {
+    status.connected
+        && status.target_rpm.unwrap_or(0) > 0
+        && status.current_rpm.unwrap_or(0) > 0
+}
+
 impl HardwareBackend {
     fn new(resume_auto: bool) -> Self {
         Self {
             resume_auto,
             controller: ControllerState::default(),
+            strip_on: None,
         }
     }
 
@@ -143,7 +158,13 @@ impl Backend for HardwareBackend {
     fn execute(&mut self, operation: Operation) -> Result<String, ExecuteError> {
         let failed = |error: String| ExecuteError::Failed(error);
         let status = match operation {
-            Operation::Status => wake_and_status(),
+            Operation::Status => {
+                let mut status = wake_and_status();
+                if self.strip_on.is_some() {
+                    status.strip_on = self.strip_on;
+                }
+                status
+            }
             Operation::Gear(index, rpm) => {
                 let gear = match index {
                     0 => Gear::Quiet,
@@ -163,7 +184,9 @@ impl Backend for HardwareBackend {
                 execute_set_rgb_effect(preset).map_err(ExecuteError::from)?
             }
             Operation::Rgb(enabled) => {
-                execute_set_rgb_power(enabled).map_err(ExecuteError::from)?
+                let status = execute_set_rgb_power(enabled).map_err(ExecuteError::from)?;
+                self.strip_on = status.strip_on;
+                status
             }
             Operation::Recover => {
                 return Err(ExecuteError::NotSent(
@@ -187,7 +210,7 @@ impl Backend for HardwareBackend {
         if !auto_tick_connection(&status)? {
             return Ok(());
         }
-        let status = if !rgb_cooling_confirmed(&status) {
+        let status = if !tick_cooling_confirmed(&status) {
             self.recover_standard()?
         } else {
             status
@@ -766,7 +789,8 @@ fn main() {
 mod tests {
     use super::{
         auto_tick_connection, bind_listener, cooling_recovery_confirmed, default_socket_in,
-        handle_connection_with_features, rgb_cooling_confirmed, timeout_for_operation, Backend,
+        handle_connection_with_features, rgb_cooling_confirmed, tick_cooling_confirmed,
+        timeout_for_operation, Backend,
         DaemonError, Effect, ExecuteError, HardwareBackend, Operation, Owner, Preset, Rgb,
     };
     use flydigi_bs2pro_linux_daemon::session::StatusResponse;
@@ -1205,6 +1229,31 @@ mod tests {
             HardwareBackend::new(true).startup_recovery_with_status(safe),
             Ok(true)
         );
+    }
+
+    #[test]
+    fn tick_cooling_confirmed_accepts_positive_realtime_and_fixed_states() {
+        // The tick itself drives the cooler in realtime/manual mode, so a
+        // positive-RPM realtime state is confirmed for ticking purposes;
+        // requiring fixed gear here forced a Standard recovery every tick.
+        let mut status = StatusResponse::disconnected();
+        status.connected = true;
+        status.smart_mode = Some(true);
+        status.fixed_gear = false;
+        status.target_rpm = Some(1400);
+        status.current_rpm = Some(1500);
+        assert!(tick_cooling_confirmed(&status));
+        status.smart_mode = Some(false);
+        status.fixed_gear = true;
+        assert!(tick_cooling_confirmed(&status));
+        status.current_rpm = Some(0);
+        assert!(!tick_cooling_confirmed(&status));
+        status.current_rpm = Some(1500);
+        status.target_rpm = None;
+        assert!(!tick_cooling_confirmed(&status));
+        status.target_rpm = Some(1400);
+        status.connected = false;
+        assert!(!tick_cooling_confirmed(&status));
     }
 
     #[test]
