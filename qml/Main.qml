@@ -186,13 +186,18 @@ Window {
                 columnSpacing: 18
                 rowSpacing: 18
 
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: bodyLayout.columns === 2
+                    spacing: 18
+
                 Rectangle {
                     Layout.fillWidth: true
-                    // Hug the dial instead of stretching to the tall
-                    // controls column in two-column mode.
-                    Layout.fillHeight: false
-                    Layout.alignment: Qt.AlignTop
-                    Layout.preferredHeight: bodyLayout.columns === 2 ? Math.max(300, Math.min(560, window.height * 0.72)) : Math.max(280, Math.min(420, window.width * 0.6))
+                    // The card fills the cell beside the controls; the dial
+                    // caps itself inside (Gauge.dialSize) instead of the
+                    // cell showing empty page background below it.
+                    Layout.fillHeight: bodyLayout.columns === 2
+                    Layout.preferredHeight: bodyLayout.columns === 2 ? -1 : Math.max(280, Math.min(420, window.width * 0.6))
                     Layout.minimumHeight: 260
                     radius: Theme.radius
                     color: Theme.surface
@@ -247,6 +252,11 @@ Window {
                     }
                 }
 
+                    TempList {
+                        Layout.fillWidth: true
+                    }
+                }
+
                 ColumnLayout {
                     id: sideColumn
                     Layout.fillWidth: true
@@ -254,10 +264,6 @@ Window {
                     Layout.preferredWidth: bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1
                     Layout.maximumWidth: bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1
                     spacing: 18
-
-                    TempList {
-                        Layout.fillWidth: true
-                    }
 
                     Controls {
                         objectName: "coolingControls"

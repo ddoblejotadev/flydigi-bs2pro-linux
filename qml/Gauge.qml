@@ -18,7 +18,7 @@ Item {
 
     // The dial never grows past a sane size: in a tall two-column cell it
     // stays centered instead of ballooning/clipping at the card edges.
-    readonly property real dialSize: Math.min(width, height, 520)
+    readonly property real dialSize: Math.min(width, height, 640)
     readonly property real clamped: Math.min(value, ceiling) / Math.max(ceiling, 1)
     readonly property int percent: Math.round(100 * clamped)
     readonly property color arcColor: manual ? Theme.warn : Theme.accent
