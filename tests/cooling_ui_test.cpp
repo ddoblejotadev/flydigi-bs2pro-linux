@@ -229,70 +229,58 @@ private slots:
         QVERIFY(!backend->lightIndicators());
     }
 
-    void experimentalEffectsRequireCapabilityAndConfirmation()
+    void experimentalPresetsApplyOnTap()
     {
+        // Tap-to-apply: no Send button, no confirmation dialog. Tapping a
+        // card uploads that preset immediately at the slider speed.
         view->resize(640, 1200);
         report({{"reply", "status"}, {"connected", true}});
         QVERIFY(item("rgbPreset_Rainbow"));
         QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
-        QVERIFY(!item("rgbEffectSend")->isEnabled());
+        QVERIFY(!item("rgbEffectSend"));
+        QVERIFY(!view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation")));
         QCOMPARE(requests.size(), 0);
 
-        // Capability on a USB cable: presets are selectable even while the
-        // device reports Smart/Auto cooling.
+        // Capability on a USB cable: presets apply on tap even in Auto.
         report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
                 {"smart_mode", true}, {"fixed_gear", false}, {"transport", "cable"}});
         QVERIFY(backend->smartMode());
         QVERIFY(item("rgbPreset_Rainbow")->isEnabled());
-        QVERIFY(item("rgbEffectSend")->isEnabled());
         QVERIFY(item("rgbEffectSpeed"));
         QCOMPARE(backend->rgbEffectSpeed(), 95);
         backend->setRgbEffectSpeed(100);
         click("rgbPreset_Rainbow");
-        auto *confirmation = view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation"));
-        QVERIFY(confirmation);
-        click("rgbEffectSend");
-        QTRY_VERIFY(confirmation->property("visible").toBool());
-        QVERIFY(item("rgbEffectConfirm")->isEnabled());
-        QVERIFY(requests.isEmpty());
-        auto *confirmButton = qobject_cast<QQuickItem *>(
-            view->findChild<QObject *>(QStringLiteral("rgbEffectConfirm")));
-        QVERIFY(confirmButton);
-        const auto position = confirmButton->mapToScene(
-            QPointF(confirmButton->width() / 2, confirmButton->height() / 2)).toPoint();
-        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.last(), QByteArray(
             "{\"experimental\":true,\"lighting\":{\"effect\":\"Rainbow\",\"mode\":{\"mode\":\"effect\"},\"speed\":10},\"request\":\"set_lighting\"}\n"));
         // The daemon powers the strip on for the upload; reflect that.
         QVERIFY(backend->stripOn());
-        QTRY_VERIFY(!confirmation->property("visible").toBool());
+        QVERIFY(item("rgbPreset_Rainbow")->property("selected").toBool());
 
-        // Capability revoked while the dialog is open: Send once disables
-        // and explains, and restoring capability never sends by itself.
-        click("rgbEffectSend");
-        QTRY_VERIFY(confirmation->property("visible").toBool());
-        report({{"reply", "status"}, {"connected", true}}); // Missing capability revokes the gate.
+        // Releasing the speed slider reapplies the current preset.
+        auto *slider = item("rgbEffectSpeed");
+        QVERIFY(slider);
+        const QPoint sliderPos = slider->mapToScene(
+            QPointF(slider->width() * 0.8, slider->height() / 2)).toPoint();
+        QTest::mousePress(view.get(), Qt::LeftButton, Qt::NoModifier, sliderPos);
+        QTest::mouseMove(view.get(), QPoint(sliderPos.x() - 20, sliderPos.y()));
+        QTest::mouseRelease(view.get(), Qt::LeftButton, Qt::NoModifier,
+                            QPoint(sliderPos.x() - 20, sliderPos.y()));
+        QTRY_COMPARE(requests.size(), 2);
+        QVERIFY(requests.last().contains("\"effect\":\"Rainbow\""));
+        QVERIFY(requests.last().contains("\"speed\":"));
+
+        // Capability revoked: cards disable and taps send nothing.
+        report({{"reply", "status"}, {"connected", true}});
         QVERIFY(!backend->experimentalRgbEffects());
-        QVERIFY(confirmation->property("visible").toBool());
-        QVERIFY(!item("rgbEffectConfirm")->isEnabled());
-        auto *confirmationText = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
-        QVERIFY(confirmationText);
-        QVERIFY(confirmationText->property("text").toString().contains("Not sent: experimental lighting is unavailable."));
-        QCOMPARE(requests.size(), 1);
-        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
-        QVERIFY(confirmation->property("visible").toBool());
-        QVERIFY(item("rgbEffectConfirm")->isEnabled());
-        QCOMPARE(requests.size(), 1); // Restoring capability never auto-sends.
-        QTest::keyClick(view.get(), Qt::Key_Escape);
-        QTRY_VERIFY(!confirmation->property("visible").toBool());
-        QCOMPARE(requests.size(), 1);
+        QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
+        QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
+        QCOMPARE(requests.size(), 2);
 
         report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
         QVERIFY(!backend->experimentalRgbEffects());
-        QVERIFY(!item("rgbEffectSend")->isEnabled());
         QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
-        QCOMPARE(requests.size(), 1);
+        QCOMPARE(requests.size(), 2);
     }
 
     void curvePresetSelectionEngagesAuto()

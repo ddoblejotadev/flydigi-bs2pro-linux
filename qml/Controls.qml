@@ -17,49 +17,8 @@ Rectangle {
 
     // Symbolic daemon effect name; the preset cards below set this.
     property string selectedRgbEffect: "Rainbow"
+    property bool presetApplied: false
 
-
-    Dialog {
-        id: rgbConfirmation
-        objectName: "rgbEffectConfirmation"
-        parent: Overlay.overlay
-        x: Math.round((parent.width - width) / 2)
-        y: Math.round((parent.height - height) / 2)
-        width: Math.min(420, parent ? parent.width - 24 : 420)
-        height: 240
-        modal: true
-        dim: true
-        title: "Experimental lighting effect"
-        property string feedback: ""
-        onOpened: feedback = ""
-        footer: RowLayout {
-            Button { text: "Cancel"; onClicked: rgbConfirmation.close() }
-            Item { Layout.fillWidth: true }
-            Button {
-                objectName: "rgbEffectConfirm"
-                text: "Send once"
-                enabled: backend.connected && backend.experimentalRgbEffects
-                onClicked: {
-                    if (!backend.connected || !backend.experimentalRgbEffects) {
-                        rgbConfirmation.feedback = "Not sent: experimental lighting is unavailable."
-                        return;
-                    }
-                    if (backend.sendExperimentalRgbEffect(card.selectedRgbEffect))
-                        rgbConfirmation.close();
-                    else
-                        rgbConfirmation.feedback = "Not sent: the effect request was rejected.";
-                }
-            }
-        }
-        contentItem: Label {
-            text: rgbConfirmation.feedback.length > 0
-                ? rgbConfirmation.feedback
-                : (!backend.connected || !backend.experimentalRgbEffects
-                    ? "Not sent: experimental lighting is unavailable. Send once is disabled. Cancel or press Escape to close."
-                    : "This upload replaces the strip lighting stored on the device. The daemon checks fan mode and speed after the upload and restores the previous cooling mode if the device changed it; a brief dip may still happen and the effect has no readback. Send this effect once?")
-            wrapMode: Text.WordWrap
-        }
-    }
 
     // The editor seeds from the locally saved curve when one exists. Daemon
     // readback still has no verified Custom index, so points are never inferred
@@ -649,14 +608,14 @@ Rectangle {
 
             Repeater {
                 model: [
-                    { name: "StaticSingle", label: "Static", leds: ["#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0", "#F5EFE0"] },
-                    { name: "Breathing", label: "Breathing", leds: ["#1D4E63", "#2E7FA3", "#57B8DC", "#57B8DC", "#2E7FA3", "#1D4E63"] },
-                    { name: "Wave", label: "Wave", leds: ["#2563EB", "#0EA5E9", "#22D3EE", "#34D399", "#A3E635", "#FACC15"] },
-                    { name: "Rainbow", label: "Rainbow", leds: ["#EF4444", "#F97316", "#FACC15", "#22C55E", "#3B82F6", "#8B5CF6"] },
-                    { name: "Flash", label: "Flash", leds: ["#FFFFFF", "#CFFAFE", "#FFFFFF", "#CFFAFE", "#FFFFFF", "#CFFAFE"] },
-                    { name: "Streaming", label: "Streaming", leds: ["#3B82F6", "#0B2F47", "#3B82F6", "#0B2F47", "#22D3EE", "#0B2F47"] },
-                    { name: "StaticMulti", label: "Multi-color", leds: ["#EF4444", "#22D3EE", "#FACC15", "#EC4899", "#22C55E", "#3B82F6"] },
-                    { name: "Rotation", label: "Rotation", leds: ["#8B5CF6", "#EF4444", "#F97316", "#FACC15", "#22C55E", "#3B82F6"] }
+                    { name: "StaticSingle", label: "Static", leds: ["#0074FF", "#0074FF", "#0074FF", "#0074FF", "#0074FF", "#0074FF"] },
+                    { name: "Breathing", label: "Breathing", leds: ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"] },
+                    { name: "Wave", label: "Wave", leds: ["#000000", "#002655", "#004DAA", "#0074FF", "#004DAA", "#002655"] },
+                    { name: "Rainbow", label: "Rainbow", leds: ["#FF0000", "#FF7F00", "#FFFF00", "#00FF00", "#0000FF", "#4B0082"] },
+                    { name: "Flash", label: "Flash", leds: ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"] },
+                    { name: "Streaming", label: "Streaming", leds: ["#0000FF", "#007F7F", "#00FF00", "#7F7F00", "#FF0000", "#7F007F"] },
+                    { name: "StaticMulti", label: "Multi-color", leds: ["#FF0000", "#00FF00", "#0000FF", "#FF0000", "#00FF00", "#0000FF"] },
+                    { name: "Rotation", label: "Rotation", leds: ["#FF0000", "#00FF00", "#0000FF", "#262626", "#262626", "#262626"] }
                 ]
 
                 delegate: Rectangle {
@@ -681,8 +640,16 @@ Rectangle {
                     Accessible.name: modelData.label
                     Accessible.description: "RGB preset " + modelData.label
 
-                    Keys.onReturnPressed: card.selectedRgbEffect = modelData.name
-                    Keys.onEnterPressed: card.selectedRgbEffect = modelData.name
+                    function applyPreset() {
+                        if (backend.sendExperimentalRgbEffect(modelData.name)) {
+                            card.selectedRgbEffect = modelData.name;
+                            card.presetApplied = true;
+                        }
+                    }
+
+                    Keys.onReturnPressed: applyPreset()
+                    Keys.onEnterPressed: applyPreset()
+                    Keys.onSpacePressed: applyPreset()
 
                     ColumnLayout {
                         anchors.centerIn: parent
@@ -722,7 +689,7 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: card.selectedRgbEffect = parent.modelData.name
+                        onClicked: parent.applyPreset()
                     }
                 }
             }
@@ -748,6 +715,10 @@ Rectangle {
                 enabled: backend.connected && backend.experimentalRgbEffects
                 Accessible.name: "RGB preset speed"
                 onMoved: backend.setRgbEffectSpeed(Math.round(value))
+                onPressedChanged: {
+                    if (!pressed && card.presetApplied)
+                        backend.sendExperimentalRgbEffect(card.selectedRgbEffect);
+                }
             }
 
             Text {
@@ -768,20 +739,13 @@ Rectangle {
                       ? "Connect over USB to enable RGB presets."
                       : (backend.transport === "bluetooth"
                          ? "Effects upload over USB only; on Bluetooth the daemon rejects the upload without touching the fan."
-                         : "Your fan mode is preserved when an effect is sent.")
+                         : "Tap a preset to apply it — your fan mode is preserved.")
                 color: Theme.muted
                 font.family: Theme.ui
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
             }
 
-            Button {
-                objectName: "rgbEffectSend"
-                text: "Send effect…"
-                Accessible.name: "Send RGB preset"
-                enabled: backend.connected && backend.experimentalRgbEffects
-                onClicked: rgbConfirmation.open()
-            }
         }
 
     }

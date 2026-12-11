@@ -61,11 +61,11 @@ private slots:
             if (!selector)
                 QTest::qWait(100);
         }
-        auto *send = window->findChild<QObject *>(QStringLiteral("rgbEffectSend"));
         QVERIFY(selector);
-        QVERIFY(send);
         QVERIFY(!selector->property("enabled").toBool());
-        QVERIFY(!send->property("enabled").toBool());
+        // Tap-to-apply: no Send button or confirmation dialog anymore.
+        QVERIFY(!window->findChild<QObject *>(QStringLiteral("rgbEffectSend")));
+        QVERIFY(!window->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation")));
     }
 
     void dashboardStaysReachableAtSupportedSizes()
