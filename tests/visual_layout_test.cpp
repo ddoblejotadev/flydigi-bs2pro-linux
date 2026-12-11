@@ -20,7 +20,7 @@ private slots:
         QStandardPaths::setTestModeEnabled(true);
     }
 
-    void stripToggleVisibleAndPresetControlsRemoved()
+    void experimentalLightingSelectorIsVisibleButDisabledWithoutCapability()
     {
         Backend backend;
         QObject resident;
@@ -40,28 +40,32 @@ private slots:
                  "verified RGB toggle must remain available");
         QVERIFY2(window->findChild<QObject *>(QStringLiteral("stripSwitchLabel")),
                  "RGB on/off label must remain available");
-        // Preset sends produced no visible effect on hardware, so the
-        // cards/dialog are removed. Repeater delegates live in the visual
-        // tree, so walk childItems (same strategy as cooling_ui_test).
+        // Repeater delegates belong to the visual tree, not necessarily the
+        // QObject tree (same helper strategy as cooling_ui_test).
         auto *controls = qobject_cast<QQuickItem *>(
             window->findChild<QObject *>(QStringLiteral("coolingControls")));
         QVERIFY(controls);
-        QObject *preset = nullptr;
+        QObject *selector = nullptr;
         const std::function<void(QQuickItem *)> walk = [&](QQuickItem *parent) {
-            if (preset || !parent)
+            if (selector || !parent)
                 return;
             if (parent->objectName() == QStringLiteral("rgbPreset_Rainbow")) {
-                preset = parent;
+                selector = parent;
                 return;
             }
             for (auto *child : parent->childItems())
                 walk(child);
         };
-        QTest::qWait(300);
-        walk(controls);
-        QVERIFY(!preset);
-        QVERIFY(!window->findChild<QObject *>(QStringLiteral("rgbEffectSend")));
-        QVERIFY(!window->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation")));
+        for (int attempt = 0; attempt < 50 && !selector; ++attempt) {
+            walk(controls);
+            if (!selector)
+                QTest::qWait(100);
+        }
+        auto *send = window->findChild<QObject *>(QStringLiteral("rgbEffectSend"));
+        QVERIFY(selector);
+        QVERIFY(send);
+        QVERIFY(!selector->property("enabled").toBool());
+        QVERIFY(!send->property("enabled").toBool());
     }
 
     void dashboardStaysReachableAtSupportedSizes()

@@ -229,20 +229,89 @@ private slots:
         QVERIFY(!backend->lightIndicators());
     }
 
-    void experimentalPresetControlsAreRemoved()
+    void experimentalEffectsRequireCapabilityAndConfirmation()
     {
-        // The owner trialled preset sends on hardware: no visible effect.
-        // The preset cards, Send button and confirmation dialog are gone;
-        // only the working RGB power toggle remains.
         view->resize(640, 1200);
+        report({{"reply", "status"}, {"connected", true}});
+        QVERIFY(item("rgbPreset_Rainbow"));
+        QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
+        QVERIFY(!item("rgbEffectSend")->isEnabled());
+        QCOMPARE(requests.size(), 0);
+
+        // Capability on a USB cable: presets are selectable even while the
+        // device reports Smart/Auto cooling.
         report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
                 {"smart_mode", true}, {"fixed_gear", false}, {"transport", "cable"}});
         QVERIFY(backend->smartMode());
-        QVERIFY(!item("rgbEffectSend"));
-        QVERIFY(!item("rgbPreset_Rainbow"));
-        QVERIFY(!view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation")));
-        QVERIFY(item("stripSwitch"));
+        QVERIFY(item("rgbPreset_Rainbow")->isEnabled());
+        QVERIFY(item("rgbEffectSend")->isEnabled());
+        click("rgbPreset_Rainbow");
+        auto *confirmation = view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation"));
+        QVERIFY(confirmation);
+        click("rgbEffectSend");
+        QTRY_VERIFY(confirmation->property("visible").toBool());
+        QVERIFY(item("rgbEffectConfirm")->isEnabled());
         QVERIFY(requests.isEmpty());
+        auto *confirmButton = qobject_cast<QQuickItem *>(
+            view->findChild<QObject *>(QStringLiteral("rgbEffectConfirm")));
+        QVERIFY(confirmButton);
+        const auto position = confirmButton->mapToScene(
+            QPointF(confirmButton->width() / 2, confirmButton->height() / 2)).toPoint();
+        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.last(), QByteArray(
+            "{\"experimental\":true,\"lighting\":{\"effect\":\"Rainbow\",\"mode\":{\"mode\":\"effect\"}},\"request\":\"set_lighting\"}\n"));
+        QTRY_VERIFY(!confirmation->property("visible").toBool());
+
+        // Capability revoked while the dialog is open: Send once disables
+        // and explains, and restoring capability never sends by itself.
+        click("rgbEffectSend");
+        QTRY_VERIFY(confirmation->property("visible").toBool());
+        report({{"reply", "status"}, {"connected", true}}); // Missing capability revokes the gate.
+        QVERIFY(!backend->experimentalRgbEffects());
+        QVERIFY(confirmation->property("visible").toBool());
+        QVERIFY(!item("rgbEffectConfirm")->isEnabled());
+        auto *confirmationText = qobject_cast<QQuickItem *>(confirmation->property("contentItem").value<QObject *>());
+        QVERIFY(confirmationText);
+        QVERIFY(confirmationText->property("text").toString().contains("Not sent: experimental lighting is unavailable."));
+        QCOMPARE(requests.size(), 1);
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true}});
+        QVERIFY(confirmation->property("visible").toBool());
+        QVERIFY(item("rgbEffectConfirm")->isEnabled());
+        QCOMPARE(requests.size(), 1); // Restoring capability never auto-sends.
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QTRY_VERIFY(!confirmation->property("visible").toBool());
+        QCOMPARE(requests.size(), 1);
+
+        report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
+        QVERIFY(!backend->experimentalRgbEffects());
+        QVERIFY(!item("rgbEffectSend")->isEnabled());
+        QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
+        QCOMPARE(requests.size(), 1);
+    }
+
+    void curvePresetSelectionEngagesAuto()
+    {
+        // Quiet/Performance select a curve AND resume Auto, so they must be
+        // clickable while Manual is active, not only in Smart mode.
+        view->resize(640, 1200);
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", false},
+                {"fixed_gear", true}, {"target_rpm", 2400}, {"curve_preset", "performance"}});
+        QVERIFY(!backend->smartMode());
+        auto *quiet = item("curvePreset_quiet");
+        QVERIFY(quiet);
+        QVERIFY(quiet->isEnabled());
+        click("curvePreset_quiet");
+        QTRY_VERIFY(!requests.isEmpty());
+        bool sentPreset = false;
+        bool sentAuto = false;
+        for (const auto &line : requests) {
+            sentPreset |= line.contains("\"preset\":\"quiet\"");
+            sentAuto |= line.contains("\"request\":\"set_automatic\"");
+        }
+        QVERIFY(sentPreset);
+        QVERIFY(sentAuto);
+        QVERIFY(backend->smartMode());
     }
 
     void unsupportedLightingModesAreHidden()
@@ -329,12 +398,14 @@ private slots:
                 {"target_rpm", 1700}, {"curve_preset", "quiet"}});
         QVERIFY(item("curvePreset_quiet"));
         QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
-        // Presets are unavailable until Auto is selected.
-        QVERIFY(!item("curvePreset_quiet")->isEnabled());
-        click("automaticMouseArea");
+        // Presets are selectable in Manual; choosing one resumes Auto.
+        // The active preset is already "quiet", so only Auto resumes.
+        QVERIFY(item("curvePreset_quiet")->isEnabled());
+        click("curvePreset_quiet");
         QTRY_COMPARE(requests.size(), 1);
-        QCOMPARE(requests.first(), QByteArray("{\"request\":\"set_automatic\"}\n"));
+        QCOMPARE(requests.at(0), QByteArray("{\"request\":\"set_automatic\"}\n"));
         QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
+        requests.clear();
         report({{"reply", "status"}, {"connected", true}, {"smart_mode", true}});
         checkUi(true, false, {}, "Smart Speed active");
         for (const auto &name : {QString("performance"), QString("quiet")}) {
@@ -479,8 +550,10 @@ private slots:
         report({{"reply", "status"}, {"connected", true}, {"fixed_gear", true}, {"target_rpm", 2400}});
         QVERIFY(item("manualMode")->property("selected").toBool());
         QVERIFY(item("gearLevel_standard_2400")->isEnabled());
-        QVERIFY(!item("editCustomCurve")->isEnabled());
-        QVERIFY(!item("curvePreset_quiet")->isEnabled());
+        // Curve presets and the editor stay available in Manual; choosing
+        // a preset resumes Auto (see curvePresets).
+        QVERIFY(item("editCustomCurve")->isEnabled());
+        QVERIFY(item("curvePreset_quiet")->isEnabled());
     }
 
     void closingDraftPreservesManualAndGearControls()

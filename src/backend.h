@@ -18,6 +18,7 @@ class Backend : public QObject
     Q_OBJECT
 
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
+    Q_PROPERTY(bool experimentalRgbEffects READ experimentalRgbEffects NOTIFY changed)
     Q_PROPERTY(QString socketPath READ socketPath NOTIFY changed)
     Q_PROPERTY(QString model READ model NOTIFY changed)
     Q_PROPERTY(int currentRpm READ currentRpm NOTIFY changed)
@@ -58,6 +59,7 @@ public:
 
     QString socketPath() const { return m_socketPath; }
     bool connected() const { return m_connected; }
+    bool experimentalRgbEffects() const { return m_experimentalRgbEffects; }
     QString model() const { return m_model; }
     int currentRpm() const { return m_currentRpm; }
     int targetRpm() const { return m_targetRpm; }
@@ -138,6 +140,9 @@ public slots:
     /// One of the five presets burned into the firmware (1-5).
     void setLightEffect(int effect);
 
+    /// Send one explicitly confirmed experimental renderer effect request.
+    bool sendExperimentalRgbEffect(const QString &effect);
+
     /// Strip brightness, 0-100. The gear lights keep their own setting.
     void setLightBrightness(int percent);
 
@@ -176,6 +181,7 @@ private:
     QByteArray m_streamBuffer;
 
     bool m_connected = false;
+    bool m_experimentalRgbEffects = false;
     QString m_model;
     int m_currentRpm = 0;
     int m_targetRpm = 0;
