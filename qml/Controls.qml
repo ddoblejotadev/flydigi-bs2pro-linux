@@ -18,6 +18,10 @@ Rectangle {
     // Symbolic daemon effect name; the preset cards below set this.
     property string selectedRgbEffect: "Rainbow"
     property bool presetApplied: false
+    // Wide windows split the card into Speed/Gears and Lighting columns.
+    property bool splitLayout: false
+    // Short windows use tighter paddings and slightly smaller text.
+    property bool compact: false
 
 
     Dialog {
@@ -181,7 +185,7 @@ Rectangle {
                     text: "Speed"
                     color: Theme.muted
                     font.family: Theme.ui
-                    font.pixelSize: 12
+                    font.pixelSize: card.compact ? 11 : 12
                 }
 
                 Slider {
@@ -197,7 +201,7 @@ Rectangle {
                     text: Math.round(presetEditor.draftSpeed) + "%"
                     color: Theme.muted
                     font.family: Theme.ui
-                    font.pixelSize: 12
+                    font.pixelSize: card.compact ? 11 : 12
                 }
             }
 
@@ -205,7 +209,7 @@ Rectangle {
                 text: "Color sequence"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 12
+                font.pixelSize: card.compact ? 11 : 12
                 font.weight: Font.DemiBold
             }
 
@@ -294,14 +298,14 @@ Rectangle {
                             text: "Color"
                             color: Theme.muted
                             font.family: Theme.ui
-                            font.pixelSize: 12
+                            font.pixelSize: card.compact ? 11 : 12
                         }
 
                         Text {
                             text: presetEditor.draftColors[presetEditor.selectedChip] || ""
                             color: Theme.muted
                             font.family: Theme.ui
-                            font.pixelSize: 12
+                            font.pixelSize: card.compact ? 11 : 12
                         }
                     }
 
@@ -313,7 +317,7 @@ Rectangle {
                             text: "Hue"
                             color: Theme.muted
                             font.family: Theme.ui
-                            font.pixelSize: 12
+                            font.pixelSize: card.compact ? 11 : 12
                         }
 
                         Slider {
@@ -343,7 +347,7 @@ Rectangle {
                             text: "Saturation"
                             color: Theme.muted
                             font.family: Theme.ui
-                            font.pixelSize: 12
+                            font.pixelSize: card.compact ? 11 : 12
                         }
 
                         Slider {
@@ -369,7 +373,7 @@ Rectangle {
                             text: "Brightness"
                             color: Theme.muted
                             font.family: Theme.ui
-                            font.pixelSize: 12
+                            font.pixelSize: card.compact ? 11 : 12
                         }
 
                         Slider {
@@ -484,7 +488,7 @@ Rectangle {
                     text: backend.hasPresetColorOverride(presetEditor.effect) ? "custom" : "default"
                     color: Theme.muted
                     font.family: Theme.ui
-                    font.pixelSize: 12
+                    font.pixelSize: card.compact ? 11 : 12
                 }
             }
 
@@ -496,7 +500,7 @@ Rectangle {
                     text: "Name"
                     color: Theme.muted
                     font.family: Theme.ui
-                    font.pixelSize: 12
+                    font.pixelSize: card.compact ? 11 : 12
                 }
 
                 TextField {
@@ -675,11 +679,18 @@ Rectangle {
         }
     }
 
-    ColumnLayout {
+    GridLayout {
         id: content
         anchors.fill: parent
-        anchors.margins: 18
-        spacing: 12
+        anchors.margins: card.compact ? 12 : 18
+        columns: card.splitLayout ? 2 : 1
+        columnSpacing: card.compact ? 12 : 18
+        rowSpacing: card.compact ? 8 : 12
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
+            spacing: card.compact ? 8 : 12
 
         // Speed -------------------------------------------------------------
         RowLayout {
@@ -688,7 +699,7 @@ Rectangle {
                 text: "SPEED"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 13
+                font.pixelSize: card.compact ? 12 : 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 2
             }
@@ -723,7 +734,7 @@ Rectangle {
                             text: parent.modelData.label
                             color: parent.selected ? Theme.accent : Theme.muted
                             font.family: Theme.ui
-                            font.pixelSize: 12
+                            font.pixelSize: card.compact ? 11 : 12
                             font.weight: Font.DemiBold
                             font.letterSpacing: 1
                         }
@@ -754,7 +765,7 @@ Rectangle {
                     : "cooling mode not reported as active"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 13
+                font.pixelSize: card.compact ? 12 : 13
             }
             Item { Layout.fillWidth: true }
             Text {
@@ -762,7 +773,7 @@ Rectangle {
                 text: "supply caps at " + backend.supplyMaxRpm
                 color: Theme.warn
                 font.family: Theme.ui
-                font.pixelSize: 13
+                font.pixelSize: card.compact ? 12 : 13
             }
         }
 
@@ -777,7 +788,7 @@ Rectangle {
             }
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
             wrapMode: Text.WordWrap
         }
 
@@ -791,7 +802,7 @@ Rectangle {
             text: "SMART SPEED / AUTO"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
             font.weight: Font.DemiBold
             font.letterSpacing: 1.2
         }
@@ -803,7 +814,7 @@ Rectangle {
                 + "Performance raises RPM sooner; Custom lets you edit the curve."
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
         }
 
         RowLayout {
@@ -818,7 +829,7 @@ Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: 28
                     text: modelData
-                    font.pixelSize: 13
+                    font.pixelSize: card.compact ? 12 : 13
                     highlighted: backend.curvePreset === modelData.toLowerCase()
                     enabled: backend.connected
                     onClicked: {
@@ -852,7 +863,7 @@ Rectangle {
                 "AUTO is active. Manual gears hold a fixed stored RPM until released."
             color: backend.manual ? Theme.warn : Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
         }
 
         // Gears -------------------------------------------------------------
@@ -860,7 +871,7 @@ Rectangle {
             text: "MANUAL SPEED"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
             font.weight: Font.DemiBold
             font.letterSpacing: 1.2
         }
@@ -869,14 +880,14 @@ Rectangle {
             text: "Choose one of four gears and one of its three stored levels"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
         }
 
         Text {
             text: "STORED GEARS"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 13
+            font.pixelSize: card.compact ? 12 : 13
             font.weight: Font.DemiBold
             font.letterSpacing: 2
         }
@@ -909,7 +920,7 @@ Rectangle {
                         && levels.indexOf(backend.targetRpm) >= 0
 
                     Layout.fillWidth: true
-                    implicitHeight: 92
+                    implicitHeight: card.compact ? 78 : 92
                     radius: 12
                     color: active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14) : Theme.surfaceHi
                     border.width: 1
@@ -937,7 +948,7 @@ Rectangle {
                                 text: gearCard.modelData.allowed ? "3 levels" : "needs more power"
                                 color: gearCard.modelData.allowed ? Theme.muted : Theme.warn
                                 font.family: Theme.ui
-                                font.pixelSize: 12
+                                font.pixelSize: card.compact ? 11 : 12
                             }
                         }
 
@@ -952,7 +963,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     implicitHeight: 30
                                     text: modelData + " rpm"
-                                    font.pixelSize: 12
+                                    font.pixelSize: card.compact ? 11 : 12
                                     enabled: backend.connected && !backend.smartMode
                                         && (backend.manual || backend.fixedGear)
                                         && gearCard.modelData.allowed
@@ -982,7 +993,7 @@ Rectangle {
                 text: "STANDBY"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 13
+                font.pixelSize: card.compact ? 12 : 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 2
             }
@@ -1014,7 +1025,7 @@ Rectangle {
                         text: parent.modelData.label
                         color: parent.selected ? Theme.accent : Theme.muted
                         font.family: Theme.ui
-                        font.pixelSize: 12
+                        font.pixelSize: card.compact ? 11 : 12
                     }
 
                     MouseArea {
@@ -1031,9 +1042,16 @@ Rectangle {
             text: "Standby is the cooler's own sleep behavior when idle: Off never sleeps, Instant sleeps right away, Delayed after a timeout. While the daemon polls every second the cooler may wake again on its own — Off is recommended with the daemon running."
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
             wrapMode: Text.WordWrap
         }
+
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
+            spacing: card.compact ? 8 : 12
 
         // Lighting ----------------------------------------------------------
         Rectangle {
@@ -1049,7 +1067,7 @@ Rectangle {
                 text: "LIGHTING"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 13
+                font.pixelSize: card.compact ? 12 : 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 2
             }
@@ -1060,7 +1078,7 @@ Rectangle {
                 text: "RGB POWER"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 12
+                font.pixelSize: card.compact ? 11 : 12
                 font.weight: Font.DemiBold
             }
         }
@@ -1070,7 +1088,7 @@ Rectangle {
             text: "RGB power is confirmed by daemon status. The daemon preserves your fan mode: if the RGB command changes it, the previous cooling mode is restored and verified. Animated presets are below: sending one powers the strip on and uploads the effect without changing your fan mode. On the BS2 Pro they have not yet produced a visible change."
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
             wrapMode: Text.WordWrap
         }
 
@@ -1083,7 +1101,7 @@ Rectangle {
                 text: backend.stripOn ? "RGB on" : "RGB off"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 13
+                font.pixelSize: card.compact ? 12 : 13
             }
 
             Rectangle {
@@ -1129,7 +1147,7 @@ Rectangle {
             text: "RGB PRESET"
             color: Theme.muted
             font.family: Theme.ui
-            font.pixelSize: 12
+            font.pixelSize: card.compact ? 11 : 12
             font.weight: Font.DemiBold
             font.letterSpacing: 1
         }
@@ -1138,7 +1156,7 @@ Rectangle {
         // drives them, in the same pill language as the standby selector.
         GridLayout {
             Layout.fillWidth: true
-            columns: 4
+            columns: card.splitLayout ? 2 : 4
             columnSpacing: 8
             rowSpacing: 8
 
@@ -1162,7 +1180,7 @@ Rectangle {
 
                     objectName: "rgbPreset_" + modelData.name
                     Layout.fillWidth: true
-                    height: 68
+                    height: card.compact ? 64 : 76
                     radius: 12
                     enabled: presetsEnabled
                     opacity: enabled ? 1 : 0.45
@@ -1188,8 +1206,12 @@ Rectangle {
                     Keys.onSpacePressed: applyPreset()
 
                     ColumnLayout {
-                        anchors.centerIn: parent
-                        spacing: 5
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 3
+                        // Above the card-wide MouseArea declared below, so
+                        // the footer Edit button receives its clicks.
+                        z: 1
 
                         RowLayout {
                             Layout.alignment: Qt.AlignHCenter
@@ -1201,9 +1223,9 @@ Rectangle {
                                 delegate: Rectangle {
                                     required property var modelData
 
-                                    width: 13
-                                    height: 13
-                                    radius: 6.5
+                                    width: card.compact ? 11 : 13
+                                    height: card.compact ? 11 : 13
+                                    radius: card.compact ? 5.5 : 6.5
                                     color: modelData
                                     border.width: 1
                                     border.color: Qt.rgba(0, 0, 0, 0.35)
@@ -1216,48 +1238,51 @@ Rectangle {
                             text: parent.parent.modelData.label
                             color: parent.parent.selected ? Theme.accent : Theme.muted
                             font.family: Theme.ui
-                            font.pixelSize: 12
+                            font.pixelSize: card.compact ? 11 : 12
                         }
 
-                        Text {
-                            objectName: "presetBadge_" + parent.parent.modelData.name
-                            Layout.alignment: Qt.AlignHCenter
-                            text: {
-                                backend.presetOverridesVersion;
-                                var customName = backend.presetCustomName(parent.parent.modelData.name);
-                                return customName.length > 0 ? customName : "Default";
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Text {
+                                objectName: "presetBadge_" + parent.parent.parent.modelData.name
+                                Layout.fillWidth: true
+                                text: {
+                                    backend.presetOverridesVersion;
+                                    var customName = backend.presetCustomName(parent.parent.parent.modelData.name);
+                                    return customName.length > 0 ? customName : "Default";
+                                }
+                                color: Theme.muted
+                                font.family: Theme.ui
+                                font.pixelSize: 9
+                                elide: Text.ElideRight
                             }
-                            color: Theme.muted
-                            font.family: Theme.ui
-                            font.pixelSize: 9
-                        }
-                    }
 
-                    Rectangle {
-                        anchors.top: parent.top
-                        anchors.right: parent.right
-                        anchors.margins: 6
-                        width: 36
-                        height: 18
-                        radius: 9
-                        z: 2
-                        color: Theme.surfaceHi
-                        border.width: 1
-                        border.color: Theme.line
-                        objectName: "presetEdit_" + modelData.name
+                            Rectangle {
+                                width: 36
+                                height: 18
+                                radius: 9
+                                z: 2
+                                color: Theme.surfaceHi
+                                border.width: 1
+                                border.color: Theme.line
+                                objectName: "presetEdit_" + parent.parent.parent.modelData.name
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: "Edit"
-                            color: Theme.muted
-                            font.family: Theme.ui
-                            font.pixelSize: 10
-                        }
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "Edit"
+                                    color: Theme.muted
+                                    font.family: Theme.ui
+                                    font.pixelSize: 10
+                                }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: presetEditor.openFor(parent.parent.modelData.name)
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: presetEditor.openFor(parent.parent.parent.parent.modelData.name)
+                                }
+                            }
                         }
                     }
 
@@ -1280,7 +1305,7 @@ Rectangle {
                 text: "Speed"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 12
+                font.pixelSize: card.compact ? 11 : 12
             }
 
             Slider {
@@ -1302,7 +1327,7 @@ Rectangle {
                 text: Math.round(backend.rgbEffectSpeed) + "%"
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 12
+                font.pixelSize: card.compact ? 11 : 12
             }
         }
 
@@ -1319,11 +1344,12 @@ Rectangle {
                          : "Tap a preset to apply · Edit for its colors — fan mode preserved.")
                 color: Theme.muted
                 font.family: Theme.ui
-                font.pixelSize: 12
+                font.pixelSize: card.compact ? 11 : 12
                 wrapMode: Text.WordWrap
             }
 
         }
 
+        }
     }
 }

@@ -68,6 +68,58 @@ private slots:
         QVERIFY(!window->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation")));
     }
 
+    void wideLayoutKeepsPresetsVisibleWithoutScrolling()
+    {
+        Backend backend;
+        QObject resident;
+        QQmlApplicationEngine engine;
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.rootContext()->setContextProperty(QStringLiteral("resident"), &resident);
+        engine.loadFromModule(QStringLiteral("FlydigiSpace"), QStringLiteral("Main"));
+
+        QVERIFY2(!engine.rootObjects().isEmpty(), "Main.qml failed to load");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        window->resize(1776, 1061);
+        window->show();
+        QTest::qWait(300);
+
+        auto *controls = qobject_cast<QQuickItem *>(
+            window->findChild<QObject *>(QStringLiteral("coolingControls")));
+        QVERIFY(controls);
+        // Wide windows split the controls card into two columns spanning
+        // most of the width, so presets sit inside the viewport.
+        QVERIFY(controls->width() > 900);
+        QObject *preset = nullptr;
+        const std::function<void(QQuickItem *)> walk = [&](QQuickItem *parent) {
+            if (preset || !parent)
+                return;
+            if (parent->objectName() == QStringLiteral("rgbPreset_Rainbow")) {
+                preset = parent;
+                return;
+            }
+            for (auto *child : parent->childItems())
+                walk(child);
+        };
+        walk(controls);
+        QVERIFY(preset);
+        auto *item = qobject_cast<QQuickItem *>(preset);
+        const QPointF bottomRight = item->mapToScene(QPointF(item->width(), item->height()));
+        QVERIFY(bottomRight.y() <= window->height());
+
+        // Short windows switch to compact density: same width, lower
+        // height, and the scrollable content gets shorter.
+        auto *scroll = window->findChild<QObject *>(QStringLiteral("pageScroll"));
+        QVERIFY(scroll);
+        window->resize(1280, 1100);
+        QTest::qWait(250);
+        const qreal comfortable = scroll->property("contentHeight").toReal();
+        window->resize(1280, 720);
+        QTest::qWait(250);
+        QVERIFY(scroll->property("contentHeight").toReal() < comfortable);
+    }
+
     void dashboardStaysReachableAtSupportedSizes()
     {
         Backend backend;
@@ -110,7 +162,8 @@ private slots:
 
             auto *body = window->findChild<QObject *>(QStringLiteral("bodyLayout"));
             QVERIFY2(body, "bodyLayout is missing");
-            QCOMPARE(body->property("columns").toInt(), size.width() >= 980 ? 2 : 1);
+            QCOMPARE(body->property("columns").toInt(),
+                     size.width() >= 1500 ? 3 : (size.width() >= 980 ? 2 : 1));
 
             // A page shorter than the viewport must fill it: the footer belongs
             // one 20 px margin above the bottom edge, not right after the cards
