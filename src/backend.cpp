@@ -330,6 +330,19 @@ void Backend::setLightEffect(int effect)
     pushLighting();
 }
 
+void Backend::setPresetColor(const QString &color)
+{
+    const QString normalized = color.isEmpty()
+        ? QString()
+        : QColor(color).name(QColor::HexRgb).toUpper();
+    if (!color.isEmpty() && !QColor(color).isValid())
+        return;
+    if (normalized == m_presetColor)
+        return;
+    m_presetColor = normalized;
+    emit changed();
+}
+
 void Backend::setRgbEffectSpeed(int percent)
 {
     const int clamped = qBound(1, percent, 100);
@@ -353,11 +366,19 @@ bool Backend::sendExperimentalRgbEffect(const QString &effect)
     // percent inversely to the proto speed the daemon converts /10.
     const int protoSpeed = (101 - m_rgbEffectSpeed) * 10;
     m_lightMode = QStringLiteral("effect");
+    QJsonObject lighting{
+        {QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("effect")}}},
+        {QStringLiteral("effect"), effect},
+        {QStringLiteral("speed"), protoSpeed}};
+    if (!m_presetColor.isEmpty()) {
+        const QColor color(m_presetColor);
+        lighting.insert(QStringLiteral("colors"),
+                        QJsonArray{QJsonObject{{QStringLiteral("r"), color.red()},
+                                               {QStringLiteral("g"), color.green()},
+                                               {QStringLiteral("b"), color.blue()}}});
+    }
     send(QJsonObject{{QStringLiteral("request"), QStringLiteral("set_lighting")},
-        {QStringLiteral("lighting"), QJsonObject{
-            {QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("effect")}}},
-            {QStringLiteral("effect"), effect},
-            {QStringLiteral("speed"), protoSpeed}}},
+        {QStringLiteral("lighting"), lighting},
         {QStringLiteral("experimental"), true}});
     return true;
 }

@@ -734,6 +734,65 @@ Rectangle {
             spacing: 8
 
             Text {
+                text: "Color"
+                color: Theme.muted
+                font.family: Theme.ui
+                font.pixelSize: 12
+            }
+
+            Repeater {
+                model: [
+                    { name: "White", value: "#FFFFFF" },
+                    { name: "Red", value: "#FF0000" },
+                    { name: "Orange", value: "#FF7F00" },
+                    { name: "Yellow", value: "#FFFF00" },
+                    { name: "Green", value: "#00FF00" },
+                    { name: "Blue", value: "#0074FF" },
+                    { name: "Violet", value: "#8B5CF6" },
+                    { name: "Black", value: "#000000" }
+                ]
+
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool chosen: backend.presetColor.toUpperCase() === modelData.value
+
+                    objectName: "presetColor_" + modelData.name.toLowerCase()
+                    width: 26
+                    height: 26
+                    radius: 13
+                    color: modelData.value
+                    border.width: chosen ? 2 : 1
+                    border.color: chosen ? Theme.accent : Theme.line
+                    enabled: backend.connected && backend.experimentalRgbEffects
+                    opacity: enabled ? 1 : 0.45
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.name + " preset color"
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            backend.setPresetColor(chosen ? "" : parent.modelData.value);
+                            if (card.presetApplied)
+                                backend.sendExperimentalRgbEffect(card.selectedRgbEffect);
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: backend.presetColor.length > 0 ? backend.presetColor : "default"
+                color: Theme.muted
+                font.family: Theme.ui
+                font.pixelSize: 12
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Text {
                 Layout.fillWidth: true
                 text: !backend.experimentalRgbEffects
                       ? "Connect over USB to enable RGB presets."

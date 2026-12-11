@@ -270,17 +270,30 @@ private slots:
         QVERIFY(requests.last().contains("\"effect\":\"Rainbow\""));
         QVERIFY(requests.last().contains("\"speed\":"));
 
+        // Palette: picking a color overrides the preset base color and
+        // reapplies the current preset with it.
+        auto *blue = item("presetColor_blue");
+        QVERIFY(blue);
+        click("presetColor_blue");
+        QCOMPARE(backend->presetColor(), QString("#0074FF"));
+        QTRY_COMPARE(requests.size(), 3);
+        QVERIFY(requests.last().contains("\"colors\":[{\"b\":255,\"g\":116,\"r\":0}]"));
+        click("rgbPreset_StaticSingle");
+        QTRY_COMPARE(requests.size(), 4);
+        QVERIFY(requests.last().contains("\"effect\":\"StaticSingle\""));
+        QVERIFY(requests.last().contains("\"colors\":[{\"b\":255,\"g\":116,\"r\":0}]"));
+
         // Capability revoked: cards disable and taps send nothing.
         report({{"reply", "status"}, {"connected", true}});
         QVERIFY(!backend->experimentalRgbEffects());
         QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
         QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
-        QCOMPARE(requests.size(), 2);
+        QCOMPARE(requests.size(), 4);
 
         report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
         QVERIFY(!backend->experimentalRgbEffects());
         QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
-        QCOMPARE(requests.size(), 2);
+        QCOMPARE(requests.size(), 4);
     }
 
     void curvePresetSelectionEngagesAuto()
