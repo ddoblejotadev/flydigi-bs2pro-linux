@@ -198,11 +198,25 @@ Backend::Backend(QObject *parent)
         if (file.open(QIODevice::ReadOnly)) {
             const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
             for (auto it = root.begin(); it != root.end(); ++it) {
-                QVariantList colors;
-                for (const QJsonValue &entry : it.value().toArray())
-                    colors.append(entry.toString());
-                if (!colors.isEmpty())
-                    m_presetColorOverrides.insert(it.key(), colors);
+                QVariantMap entry;
+                if (it.value().isArray()) {
+                    QVariantList colors;
+                    for (const QJsonValue &color : it.value().toArray())
+                        colors.append(color.toString());
+                    entry.insert(QStringLiteral("colors"), colors);
+                } else if (it.value().isObject()) {
+                    const QJsonObject object = it.value().toObject();
+                    QVariantList colors;
+                    for (const QJsonValue &color : object.value(QStringLiteral("colors")).toArray())
+                        colors.append(color.toString());
+                    entry.insert(QStringLiteral("colors"), colors);
+                    entry.insert(QStringLiteral("name"),
+                                 object.value(QStringLiteral("name")).toString());
+                    entry.insert(QStringLiteral("speed"),
+                                 object.value(QStringLiteral("speed")).toInt(95));
+                }
+                if (!entry.value(QStringLiteral("colors")).toList().isEmpty())
+                    m_presetColorOverrides.insert(it.key(), entry);
             }
         }
     }
@@ -440,7 +454,7 @@ QVariantList Backend::presetColorList(const QString &effect) const
 {
     const auto it = m_presetColorOverrides.find(effect);
     if (it != m_presetColorOverrides.end())
-        return it.value().toList();
+        return it.value().toMap().value(QStringLiteral("colors")).toList();
     const auto defaults = officialPresetColorDefaults().find(effect);
     return defaults != officialPresetColorDefaults().end()
         ? defaults.value()
@@ -452,16 +466,39 @@ bool Backend::hasPresetColorOverride(const QString &effect) const
     return m_presetColorOverrides.contains(effect);
 }
 
+QString Backend::presetCustomName(const QString &effect) const
+{
+    const auto it = m_presetColorOverrides.find(effect);
+    return it == m_presetColorOverrides.end()
+        ? QString()
+        : it.value().toMap().value(QStringLiteral("name")).toString();
+}
+
+int Backend::presetSpeedFor(const QString &effect) const
+{
+    const auto it = m_presetColorOverrides.find(effect);
+    if (it == m_presetColorOverrides.end())
+        return m_rgbEffectSpeed;
+    const int stored = it.value().toMap().value(QStringLiteral("speed")).toInt();
+    return qBound(1, stored == 0 ? 95 : stored, 100);
+}
+
 namespace {
 void savePresetColorOverrides(const QVariantMap &overrides)
 {
     QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
     QJsonObject root;
     for (auto it = overrides.begin(); it != overrides.end(); ++it) {
+        const QVariantMap entry = it.value().toMap();
         QJsonArray array;
-        for (const QVariant &entry : it.value().toList())
-            array.append(entry.toString());
-        root[it.key()] = array;
+        for (const QVariant &color : entry.value(QStringLiteral("colors")).toList())
+            array.append(color.toString());
+        root[it.key()] = QJsonObject{{QStringLiteral("colors"), array},
+                                     {QStringLiteral("name"), entry.value(QStringLiteral("name")).toString()},
+                                     {QStringLiteral("speed"),
+                                      entry.value(QStringLiteral("speed")).toInt() == 0
+                                          ? 95
+                                          : entry.value(QStringLiteral("speed")).toInt()}};
     }
     QFile file(presetColorsPath());
     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -469,7 +506,8 @@ void savePresetColorOverrides(const QVariantMap &overrides)
 }
 } // namespace
 
-void Backend::setPresetColors(const QString &effect, const QVariantList &colors)
+void Backend::setPresetColors(const QString &effect, const QVariantList &colors,
+                              const QString &name, int speedPct)
 {
     QVariantList normalized;
     for (const QVariant &entry : colors) {
@@ -483,8 +521,13 @@ void Backend::setPresetColors(const QString &effect, const QVariantList &colors)
         resetPresetColors(effect);
         return;
     }
-    m_presetColorOverrides.insert(effect, normalized);
+    QVariantMap entry;
+    entry.insert(QStringLiteral("colors"), normalized);
+    entry.insert(QStringLiteral("name"), name.trimmed());
+    entry.insert(QStringLiteral("speed"), qBound(1, speedPct, 100));
+    m_presetColorOverrides.insert(effect, entry);
     savePresetColorOverrides(m_presetColorOverrides);
+    ++m_presetOverridesVersion;
     emit changed();
 }
 
@@ -493,6 +536,7 @@ void Backend::resetPresetColors(const QString &effect)
     if (m_presetColorOverrides.remove(effect) == 0)
         return;
     savePresetColorOverrides(m_presetColorOverrides);
+    ++m_presetOverridesVersion;
     emit changed();
 }
 
@@ -528,8 +572,9 @@ bool Backend::sendExperimentalRgbEffect(const QString &effect)
         return false;
     // The slider is a percent (100 = fastest). Firmware LoopTime acts as
     // frame delay (official defaults sit at proto speed 30-50), so map
-    // percent inversely to the proto speed the daemon converts /10.
-    const int protoSpeed = (101 - m_rgbEffectSpeed) * 10;
+    // percent inversely to the proto speed the daemon converts /10. A
+    // saved per-preset speed wins over the global slider.
+    const int protoSpeed = (101 - presetSpeedFor(effect)) * 10;
     m_lightMode = QStringLiteral("effect");
     QJsonObject lighting{
         {QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("effect")}}},
@@ -538,7 +583,8 @@ bool Backend::sendExperimentalRgbEffect(const QString &effect)
     const auto overrideIt = m_presetColorOverrides.find(effect);
     if (overrideIt != m_presetColorOverrides.end()) {
         QJsonArray colors;
-        for (const QVariant &entry : overrideIt.value().toList()) {
+        for (const QVariant &entry :
+             overrideIt.value().toMap().value(QStringLiteral("colors")).toList()) {
             const QColor color(entry.toString());
             if (!color.isValid())
                 continue;

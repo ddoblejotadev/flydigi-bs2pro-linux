@@ -82,15 +82,20 @@ private slots:
     void presetColorsPersistAndReset()
     {
         qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
-        backend->setPresetColors("Wave", {"#112233", "#445566"});
+        backend->setPresetColors("Wave", {"#112233", "#445566"}, "Mi ola", 80);
         QVERIFY(backend->hasPresetColorOverride("Wave"));
         QCOMPARE(backend->presetColorList("Wave"),
                  QVariantList({QStringLiteral("#112233"), QStringLiteral("#445566")}));
+        QCOMPARE(backend->presetCustomName("Wave"), QStringLiteral("Mi ola"));
+        QCOMPARE(backend->presetSpeedFor("Wave"), 80);
         Backend reloaded;
         QCOMPARE(reloaded.presetColorList("Wave"),
                  QVariantList({QStringLiteral("#112233"), QStringLiteral("#445566")}));
+        QCOMPARE(reloaded.presetCustomName("Wave"), QStringLiteral("Mi ola"));
+        QCOMPARE(reloaded.presetSpeedFor("Wave"), 80);
         reloaded.resetPresetColors("Wave");
         QVERIFY(!reloaded.hasPresetColorOverride("Wave"));
+        QCOMPARE(reloaded.presetCustomName("Wave"), QStringLiteral(""));
         QCOMPARE(reloaded.presetColorList("Wave"), QVariantList({QStringLiteral("#0074FF")}));
     }
 
