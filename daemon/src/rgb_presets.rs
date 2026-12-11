@@ -168,7 +168,12 @@ fn kt(p: &Preset, e: usize, t: usize) -> [Rgb; 10] {
     })
 }
 
-/// Builds the renderer's `[0,2,0,variant,speed/10,brightness,...RGB]` bytes only.
+/// Builds the firmware serialization `[Version(0,2), LoopStart=0, LoopEnd,
+/// (11 - LoopTime) as u1, LightScale, ...RGB triplets]` exactly as
+/// CoolerSdk `SerializeRgbConfig` writes it from the service conversion
+/// (`ConvertToSdkRgbConfigFirmware`): LoopTime is 0 for static effects
+/// and `max(1, min(255, speed/10))` for animated ones; Rotation's
+/// LoopEnd is fixed at 5.
 pub fn encode(p: &Preset) -> Vec<u8> {
     let mut variant = 0usize;
     let mut speed = (p.speed / 10).min(255) as u8;
@@ -200,12 +205,13 @@ pub fn encode(p: &Preset) -> Vec<u8> {
             speed = speed.max(1);
         }
         Effect::Rotation => {
-            variant = p.colors.len().saturating_sub(1).max(1).min(9);
+            variant = 5;
             speed = speed.max(1);
         }
     }
     let brightness = p.brightness.min(100);
-    let mut out = vec![0, 2, 0, variant as u8, speed, brightness];
+    let loop_time_byte = 11u8.wrapping_sub(speed);
+    let mut out = vec![0, 2, 0, variant as u8, loop_time_byte, brightness];
     for e in 0..p.led_count as usize {
         for c in kt(p, e, variant + 1) {
             out.extend_from_slice(&[c.red, c.green, c.blue]);
@@ -239,13 +245,13 @@ mod tests {
             blue: 255,
         };
         let cases = [
-            (Effect::Off, vec![], 0, vec![0, 2, 0, 0, 0, 50]),
+            (Effect::Off, vec![], 0, vec![0, 2, 0, 0, 11, 50]),
             (
                 Effect::StaticSingle,
                 vec![red],
                 1,
                 vec![
-                    0, 2, 0, 0, 0, 50, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255,
+                    0, 2, 0, 0, 11, 50, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255,
                     0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0,
                 ],
             ),
@@ -254,7 +260,7 @@ mod tests {
                 vec![red],
                 1,
                 vec![
-                    0, 2, 0, 1, 50, 50, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 2, 0, 1, 217, 50, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ],
             ),
@@ -263,7 +269,7 @@ mod tests {
                 vec![red],
                 1,
                 vec![
-                    0, 2, 0, 0, 50, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 2, 0, 0, 217, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ],
             ),
@@ -272,7 +278,7 @@ mod tests {
                 vec![],
                 1,
                 vec![
-                    0, 2, 0, 6, 50, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255,
+                    0, 2, 0, 6, 217, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255,
                     75, 0, 130, 148, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ],
             ),
@@ -281,7 +287,7 @@ mod tests {
                 vec![red],
                 1,
                 vec![
-                    0, 2, 0, 1, 50, 50, 255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0,
+                    0, 2, 0, 1, 217, 50, 255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0,
                     255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0,
                 ],
             ),
@@ -290,7 +296,7 @@ mod tests {
                 vec![],
                 1,
                 vec![
-                    0, 2, 0, 5, 50, 50, 0, 0, 255, 0, 127, 127, 0, 255, 0, 127, 127, 0, 255, 0, 0,
+                    0, 2, 0, 5, 217, 50, 0, 0, 255, 0, 127, 127, 0, 255, 0, 127, 127, 0, 255, 0, 0,
                     127, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ],
             ),
@@ -299,7 +305,7 @@ mod tests {
                 vec![red, blue],
                 2,
                 vec![
-                    0, 2, 0, 0, 0, 50, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 2, 0, 0, 11, 50, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ],
@@ -309,8 +315,8 @@ mod tests {
                 vec![red, blue],
                 1,
                 vec![
-                    0, 2, 0, 1, 50, 50, 255, 0, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255,
-                    0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0,
+                    0, 2, 0, 5, 217, 50, 255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0,
+                    255, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0,
                 ],
             ),
         ];
@@ -323,12 +329,31 @@ mod tests {
         }
     }
     #[test]
+    fn firmware_header_matches_cooler_sdk_serialization() {
+        // CoolerSdk SerializeRgbConfig writes Version=[0,2], LoopStart,
+        // LoopEnd, (11 - LoopTime) as u1, LightScale, then RGB triplets;
+        // the service conversion clamps LoopTime to 0 for static effects
+        // and max(1, speed/10) for animated ones, LoopEnd=5 for Rotation.
+        let red = Rgb {
+            red: 255,
+            green: 0,
+            blue: 0,
+        };
+        let rainbow = encode(&config(Effect::Rainbow, &[], 6));
+        assert_eq!(&rainbow[..6], &[0, 2, 0, 6, 217, 50]);
+        let statik = encode(&config(Effect::StaticSingle, &[red], 6));
+        assert_eq!(&statik[..6], &[0, 2, 0, 0, 11, 50]);
+        let rotation = encode(&config(Effect::Rotation, &[red], 6));
+        assert_eq!(&rotation[..6], &[0, 2, 0, 5, 217, 50]);
+        assert_eq!(rainbow.len(), 186);
+    }
+    #[test]
     fn renderer_emits_ten_phase_shifted_slots_per_outer_led() {
         let p1 = config(Effect::Rainbow, &[], 1);
         assert_eq!(
             encode(&p1),
             vec![
-                0, 2, 0, 6, 50, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
+                0, 2, 0, 6, 217, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
                 0, 130, 148, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0
             ]
         );
@@ -336,7 +361,7 @@ mod tests {
         assert_eq!(
             encode(&p2),
             vec![
-                0, 2, 0, 6, 50, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
+                0, 2, 0, 6, 217, 50, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
                 0, 130, 148, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255,
                 0, 0, 0, 255, 75, 0, 130, 148, 0, 211, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
             ]
@@ -347,13 +372,13 @@ mod tests {
         let mut p = config(Effect::Rainbow, &[], 0);
         p.speed = 3000;
         p.brightness = 255;
-        assert_eq!(encode(&p), vec![0, 2, 0, 6, 255, 100]);
+        assert_eq!(encode(&p), vec![0, 2, 0, 6, 12, 100]);
         p.speed = 0;
         p.led_count = 1;
         assert_eq!(
             encode(&p),
             vec![
-                0, 2, 0, 6, 1, 100, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
+                0, 2, 0, 6, 10, 100, 255, 0, 0, 255, 127, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 75,
                 0, 130, 148, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0
             ]
         );
