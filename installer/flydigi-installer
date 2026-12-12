@@ -45,7 +45,39 @@ acquire_lock() {
 
 fetch_release_json() {
     work_dir="$(mktemp -d)"
-    curl --fail --silent --show-error --location --retry 3 "$RELEASE_API" -o "$work_dir/release.json"
+    if curl --fail --silent --show-error --location --retry 3 "$RELEASE_API" -o "$work_dir/release.json"; then
+        return 0
+    fi
+    # The GitHub API rate-limits shared IPs (HTTP 403). The release page
+    # itself is not API-rate-limited, so resolve the latest tag from its
+    # redirect and synthesize the minimal release JSON we consume.
+    printf 'Latest-release API unavailable; falling back to the direct release download.\n' >&2
+    local latest_url tag version app_name sums_url
+    latest_url="$(curl --fail --silent --show-error --location --output /dev/null --write-out '%{url_effective}' 'https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/latest')" || return 1
+    tag="${latest_url##*/tag/}"
+    [ -n "$tag" ] && [ "$tag" != "$latest_url" ] || return 1
+    version="${tag#v}"
+    app_name="flydigi-bs2pro-linux-${version}-x86_64.AppImage"
+    sums_url="https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/download/${tag}/flydigi-bs2pro-linux-${version}-SHA256SUMS"
+    python3 - "$work_dir/release.json" "$tag" "$app_name" "$sums_url" <<'PY'
+import json
+import sys
+
+out_path, tag, app_name, sums_url = sys.argv[1:5]
+base = "https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/download/" + tag
+release = {
+    "tag_name": tag,
+    "name": "flydigi-bs2pro-linux " + tag,
+    "body": "",
+    "assets": [
+        {"name": app_name, "browser_download_url": base + "/" + app_name},
+        {"name": "flydigi-bs2pro-linux-" + tag.removeprefix("v") + "-SHA256SUMS",
+         "browser_download_url": sums_url},
+    ],
+}
+with open(out_path, "w", encoding="utf-8") as stream:
+    json.dump(release, stream)
+PY
 }
 
 release_fields() {

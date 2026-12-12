@@ -79,4 +79,23 @@ printf 'y\nn\n' | FLYDIGI_INSTALL_ROOT="$test_dir/install-decline" FLYDIGI_DESKT
 printf 'y\ny\n' | FLYDIGI_INSTALL_ROOT="$test_dir/install-accept" FLYDIGI_DESKTOP_FILE="$test_dir/install-accept/desktop" FLYDIGI_UDEV_RULES_DIR="$test_dir/udev-accept" bash "$installer" --install > "$test_dir/accept.log"
 assert_file "$test_dir/udev-accept/70-flydigi-bs2pro-linux.rules"
 
+# When the GitHub API is unavailable (rate limit), the installer falls
+# back to resolving the latest tag from the release-page redirect.
+real_curl="$(command -v curl)"
+mkdir -p "$test_dir/fakebin2"
+cat > "$test_dir/fakebin2/curl" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+    case "\$a" in *api.github.com*) exit 22 ;; esac
+done
+case " \$* " in
+    *"%{url_effective}"*) printf '%s' "https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/tag/v0.1.19"; exit 0 ;;
+esac
+exec "$real_curl" "\$@"
+EOF
+chmod +x "$test_dir/fakebin2/curl"
+PATH="$test_dir/fakebin2:$PATH" FLYDIGI_RELEASE_API="https://api.github.com/repos/ddoblejotadev/flydigi-bs2pro-linux/releases/latest" bash "$installer" --check > "$test_dir/fallback.log" 2>&1 || fail "API fallback --check failed"
+assert_contains "$test_dir/fallback.log" "falling back"
+assert_contains "$test_dir/fallback.log" "Version: 0.1.19"
+
 printf 'installer TUI tests passed\n'
