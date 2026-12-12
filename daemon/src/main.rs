@@ -11,7 +11,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -28,7 +28,7 @@ use flydigi_bs2pro_linux_daemon::operations::{
 use flydigi_bs2pro_linux_daemon::rgb_presets::{Effect, Preset, Rgb};
 use flydigi_bs2pro_linux_daemon::session::{
     execute_set_gear, execute_set_manual, execute_set_rgb_effect, execute_set_rgb_power,
-    execute_set_standby, query_strip_power, wake_and_status, RgbError, StatusResponse,
+    execute_set_standby, query_strip_power, wake_and_status, RgbError, Session, StatusResponse,
 };
 
 const SOCKET_NAME: &str = "flydigi-bs2pro-linux.sock";
@@ -52,6 +52,15 @@ fn rgb_upload_spacing_wait(last: Option<Instant>, now: Instant) -> Duration {
         None => Duration::ZERO,
     }
 }
+
+extern "C" {
+    fn umask(mask: u32) -> u32;
+}
+
+/// Largest accepted newline-delimited request. Real requests are a few
+/// hundred bytes (curve uploads stay well below this); anything larger
+/// is refused without unbounded allocation.
+const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 
 fn auto_state_path() -> PathBuf {
     let base = env::var_os("XDG_CONFIG_HOME")
@@ -95,6 +104,12 @@ struct HardwareBackend {
     last_status: Option<(StatusResponse, Instant)>,
     /// When the last RGB upload finished; see RGB_UPLOAD_SPACING.
     last_rgb_upload: Option<Instant>,
+    /// Persistent HID session shared by all operations. Keeping the
+    /// endpoint open lets the kernel buffer unsolicited status reports
+    /// between operations, so reads return the latest report instead of
+    /// waiting for the next device cadence (especially slow on BT).
+    /// Dropped on hard failures or disconnected reads, reopened lazily.
+    session: Option<Session>,
 }
 
 fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
@@ -155,6 +170,7 @@ impl HardwareBackend {
             active_policy: None,
             last_status: None,
             last_rgb_upload: None,
+            session: None,
         }
     }
 
@@ -178,9 +194,36 @@ impl HardwareBackend {
         }
     }
 
+    fn session_mut(&mut self) -> Result<&mut Session, String> {
+        if self.session.is_none() {
+            let devices = flydigi_bs2pro_linux_daemon::device::discover()
+                .map_err(|error| error.to_string())?;
+            let device = devices
+                .first()
+                .cloned()
+                .ok_or_else(|| "no device yet".to_string())?;
+            self.session =
+                Some(Session::open_writable(device).map_err(|error| error.to_string())?);
+        }
+        Ok(self.session.as_mut().expect("session opened above"))
+    }
+
+    /// Status via the persistent session; a disconnected read drops the
+    /// session so the next operation re-discovers the device.
+    fn fresh_status(&mut self) -> StatusResponse {
+        let status = match self.session_mut() {
+            Ok(session) => wake_and_status(session),
+            Err(_) => return StatusResponse::disconnected(),
+        };
+        if !status.connected {
+            self.session = None;
+        }
+        status
+    }
+
     // This confirms the observed state, not absence of firmware transients.
     fn recover_standard(&mut self) -> Result<StatusResponse, String> {
-        let before = wake_and_status();
+        let before = self.fresh_status();
         if !before.connected {
             return Err("device not connected for cooling recovery".into());
         }
@@ -189,7 +232,8 @@ impl HardwareBackend {
         if rpm < 500 {
             return Err("supply limit is below safe cooling range".into());
         }
-        let after = execute_set_gear(Gear::Standard, rpm)?;
+        let session = self.session_mut()?;
+        let after = execute_set_gear(session, Gear::Standard, rpm)?;
         if !cooling_recovery_confirmed(&after, rpm) {
             return Err(
                 "cooling recovery not confirmed by nonzero RPM and fixed-gear readback".into(),
@@ -208,7 +252,10 @@ impl HardwareBackend {
         }
         // Seed the strip-power cache so status reports it truthfully
         // from the first poll after a restart.
-        self.strip_on = query_strip_power();
+        self.strip_on = match self.session_mut() {
+            Ok(session) => query_strip_power(session),
+            Err(_) => None,
+        };
         Ok(self.resume_auto)
     }
 }
@@ -219,16 +266,19 @@ impl Backend for HardwareBackend {
     }
 
     fn startup_recovery(&mut self) -> Result<bool, String> {
-        self.startup_recovery_with_status(wake_and_status())
+        let status = self.fresh_status();
+        self.startup_recovery_with_status(status)
     }
 
     fn execute(&mut self, operation: Operation) -> Result<String, ExecuteError> {
         let failed = |error: String| ExecuteError::Failed(error);
         let status = match operation {
             Operation::Status => {
-                let mut status = self
-                    .cached_status(STATUS_CACHE_TTL)
-                    .unwrap_or_else(wake_and_status);
+                let cached = self.cached_status(STATUS_CACHE_TTL);
+                let mut status = match cached {
+                    Some(status) => status,
+                    None => self.fresh_status(),
+                };
                 if self.strip_on.is_some() {
                     status.strip_on = self.strip_on;
                 }
@@ -242,16 +292,33 @@ impl Backend for HardwareBackend {
                     3 => Gear::Overclock,
                     _ => return Err(ExecuteError::NotSent("invalid gear".into())),
                 };
-                execute_set_gear(gear, rpm).map_err(failed)?
+                let session = self.session_mut().map_err(failed)?;
+                match execute_set_gear(session, gear, rpm) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        self.session = None;
+                        return Err(failed(error));
+                    }
+                }
             }
-            Operation::Manual(rpm) => execute_set_manual(rpm).map_err(failed)?,
-            Operation::Automatic => wake_and_status(),
+            Operation::Manual(rpm) => {
+                let session = self.session_mut().map_err(failed)?;
+                match execute_set_manual(session, rpm) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        self.session = None;
+                        return Err(failed(error));
+                    }
+                }
+            }
+            Operation::Automatic => self.fresh_status(),
             // Session owns the cooling baseline: it snapshots the mode,
             // writes, then restores and verifies it if the firmware flipped
             // it. Pre-write refusals stay NotSent so Host Auto survives.
             Operation::RgbEffect(preset) => {
                 self.wait_rgb_upload_spacing();
-                let result = execute_set_rgb_effect(preset);
+                let session = self.session_mut().map_err(failed)?;
+                let result = execute_set_rgb_effect(session, preset);
                 if result.is_ok()
                     || result.as_ref().is_err_and(|error| {
                         matches!(error, RgbError::NotSent(message) if message.starts_with("RGB upload failed"))
@@ -259,14 +326,33 @@ impl Backend for HardwareBackend {
                 {
                     self.last_rgb_upload = Some(Instant::now());
                 }
-                let status = result.map_err(ExecuteError::from)?;
+                let status = match result {
+                    Ok(status) => status,
+                    Err(error) => {
+                        let execute_error = ExecuteError::from(error);
+                        if matches!(execute_error, ExecuteError::Failed(_)) {
+                            self.session = None;
+                        }
+                        return Err(execute_error);
+                    }
+                };
                 // The session powers the strip on before uploading.
                 self.strip_on = Some(true);
                 status
             }
             Operation::Rgb(enabled) => {
                 self.wait_rgb_upload_spacing();
-                let status = execute_set_rgb_power(enabled).map_err(ExecuteError::from)?;
+                let session = self.session_mut().map_err(failed)?;
+                let status = match execute_set_rgb_power(session, enabled) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        let execute_error = ExecuteError::from(error);
+                        if matches!(execute_error, ExecuteError::Failed(_)) {
+                            self.session = None;
+                        }
+                        return Err(execute_error);
+                    }
+                };
                 self.last_rgb_upload = Some(Instant::now());
                 self.strip_on = status.strip_on;
                 status
@@ -277,7 +363,14 @@ impl Backend for HardwareBackend {
                         "standby mode must be off, instant, or delayed".into(),
                     ));
                 }
-                execute_set_standby(mode).map_err(failed)?
+                let session = self.session_mut().map_err(failed)?;
+                match execute_set_standby(session, mode) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        self.session = None;
+                        return Err(failed(error));
+                    }
+                }
             }
             Operation::Recover => {
                 return Err(ExecuteError::NotSent(
@@ -301,7 +394,7 @@ impl Backend for HardwareBackend {
         }
         let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
         let temperature = flydigi_bs2pro_linux_daemon::sensors::primary_temperature(&readings);
-        let status = wake_and_status();
+        let status = self.fresh_status();
         self.remember_status(&status);
         if !auto_tick_connection(&status) {
             return Ok(());
@@ -315,7 +408,14 @@ impl Backend for HardwareBackend {
         if let Decision::Set(rpm) =
             control::decide(&mut self.controller, &policy, temperature, supply)
         {
-            let after = execute_set_manual(rpm)?;
+            let session = self.session_mut()?;
+            let after = match execute_set_manual(session, rpm) {
+                Ok(after) => after,
+                Err(error) => {
+                    self.session = None;
+                    return Err(error);
+                }
+            };
             if after.target_rpm != Some(rpm) || after.current_rpm.unwrap_or(0) == 0 {
                 return Err("Auto cooling target not confirmed".into());
             }
@@ -432,6 +532,59 @@ fn write_json<T: serde::Serialize>(stream: &mut UnixStream, value: &T) -> Result
     Ok(())
 }
 
+fn own_uid() -> u32 {
+    static UID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status.lines().find_map(|line| {
+                    line.strip_prefix("Uid:")
+                        .and_then(|rest| rest.split_whitespace().nth(1))
+                        .and_then(|uid| uid.parse().ok())
+                })
+            })
+            .unwrap_or(0)
+    })
+}
+
+#[repr(C)]
+struct UCred {
+    pid: i32,
+    uid: u32,
+    gid: u32,
+}
+
+extern "C" {
+    fn getsockopt(
+        fd: i32,
+        level: i32,
+        optname: i32,
+        optval: *mut UCred,
+        optlen: *mut u32,
+    ) -> i32;
+}
+
+fn peer_is_owner(stream: &UnixStream) -> bool {
+    // Fail closed: only the same UID may drive the cooler daemon.
+    // (std's peer_cred is still unstable, so use SO_PEERCRED directly.)
+    use std::os::fd::{AsFd, AsRawFd};
+    const SOL_SOCKET: i32 = 1;
+    const SO_PEERCRED: i32 = 17;
+    let mut cred = UCred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<UCred>() as u32;
+    let rc = unsafe {
+        getsockopt(
+            stream.as_fd().as_raw_fd(),
+            SOL_SOCKET,
+            SO_PEERCRED,
+            &mut cred,
+            &mut len,
+        )
+    };
+    rc == 0 && cred.uid == own_uid()
+}
+
 fn handle_connection_with_features(
     mut stream: UnixStream,
     owner: Arc<Owner>,
@@ -441,13 +594,40 @@ fn handle_connection_with_features(
 ) -> Result<(), DaemonError> {
     // Keep command and subscription connections alive: the GUI sends multiple
     // newline-delimited requests over each Unix socket.
+    if !peer_is_owner(&stream) {
+        return Ok(());
+    }
     let mut reader = BufReader::new(stream.try_clone()?);
     loop {
-        let mut line = String::new();
-        let len = reader.read_line(&mut line)?;
+        let mut bytes = Vec::new();
+        let len = reader
+            .by_ref()
+            .take(MAX_REQUEST_BYTES + 1)
+            .read_until(b'\n', &mut bytes)?;
         if len == 0 {
             return Ok(());
         }
+        if bytes.len() > MAX_REQUEST_BYTES as usize {
+            // Drain the rest of the oversized line so the next request
+            // starts at a clean boundary, then refuse it.
+            while !bytes.ends_with(b"\n") {
+                bytes.clear();
+                if reader
+                    .by_ref()
+                    .take(MAX_REQUEST_BYTES + 1)
+                    .read_until(b'\n', &mut bytes)?
+                    == 0
+                {
+                    break;
+                }
+            }
+            write_json(
+                &mut stream,
+                &serde_json::json!({"reply": "error", "message": "request exceeds maximum size"}),
+            )?;
+            continue;
+        }
+        let line = String::from_utf8_lossy(&bytes);
         let request: serde_json::Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => {
@@ -888,12 +1068,14 @@ fn run(experimental_rgb_effects: bool) -> Result<(), DaemonError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let listener = bind_listener(Path::new(&path))?;
-    // Set restrictive permissions so only the owner + group can talk.
-    if let Some(p) = path.parent() {
-        fs::set_permissions(p, fs::Permissions::from_mode(0o755))?;
+    // Create the socket owner-only from the first moment: umask 077 also
+    // keeps state files written by this process private. Pinning the
+    // socket itself to 0600 is belt and braces for pre-existing files.
+    unsafe {
+        umask(0o077);
     }
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o660))?;
+    let listener = bind_listener(Path::new(&path))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     eprintln!(
         "flydigi-bs2pro-linux-daemon listening on {}",
         path.display()
@@ -1033,6 +1215,31 @@ mod tests {
         BufReader::new(client).read_line(&mut response).unwrap();
         handler.join().unwrap().unwrap();
         serde_json::from_str(&response).unwrap()
+    }
+
+    #[test]
+    fn oversized_request_is_rejected_and_connection_survives() {
+        let owner = Arc::new(Owner::start(
+            FakeBackend::new(Arc::new(Mutex::new(Vec::new()))),
+            8,
+            Duration::from_secs(10),
+        ));
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let handler = std::thread::spawn(move || {
+            handle_connection_with_features(server, owner, false)
+        });
+        client.write_all(&vec![b'a'; 70_000]).unwrap();
+        client.write_all(b"\n").unwrap();
+        client.write_all(b"{\"request\":\"status\"}\n").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let mut reader = BufReader::new(client);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        assert!(first.contains("exceeds maximum size"), "{first}");
+        let mut second = String::new();
+        reader.read_line(&mut second).unwrap();
+        assert!(second.contains("status"), "{second}");
+        handler.join().unwrap().unwrap();
     }
 
     #[test]

@@ -477,10 +477,7 @@ fn preserve_cooling(
     }
 }
 
-fn prepare_command_session() -> Result<(Session, StatusResponse), String> {
-    let devices = device::discover().map_err(|error| error.to_string())?;
-    let device = devices.first().cloned().ok_or_else(|| "no device yet".to_string())?;
-    let mut session = Session::open_writable(device).map_err(|error| error.to_string())?;
+fn prepare_command_session(session: &mut Session) -> Result<StatusResponse, String> {
     let wake_status = session.wake().map_err(|error| error.to_string())?;
     // Wake already read the status to echo the standby mode; reuse it as
     // the pre-command snapshot when the device was already awake instead
@@ -493,7 +490,7 @@ fn prepare_command_session() -> Result<(Session, StatusResponse), String> {
     if !before.connected {
         return Err("device did not return status after wake".to_string());
     }
-    Ok((session, before))
+    Ok(before)
 }
 
 fn finish_command_with<F>(session: &mut Session, reports: &[Report], expected: F) -> Result<StatusResponse, String>
@@ -531,12 +528,16 @@ fn standby_mode_byte(standby: Option<&str>) -> u8 {
     }
 }
 
-pub fn execute_set_gear(gear: crate::command::Gear, rpm: u16) -> Result<StatusResponse, String> {
-    let (mut session, before) = prepare_command_session()?;
+pub fn execute_set_gear(
+    session: &mut Session,
+    gear: crate::command::Gear,
+    rpm: u16,
+) -> Result<StatusResponse, String> {
+    let before = prepare_command_session(session)?;
     let limit = before.supply_max_rpm.ok_or_else(|| "supply is undecided".to_string())?;
     let reports = crate::command::encode_set_gear(session.device.transport(), gear, rpm, limit)
         .map_err(|error| error.to_string())?;
-    finish_command_with(&mut session, &reports, |status| {
+    finish_command_with(session, &reports, |status| {
         status.fixed_gear && status.smart_mode == Some(false)
     })
 }
@@ -585,18 +586,14 @@ where
 
 /// Experimental Windows-renderer upload. ACKs and cooling snapshots do not
 /// establish endpoint equivalence, effect readback, or transient safety.
-pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError> {
+pub fn execute_set_rgb_effect(
+    session: &mut Session,
+    preset: Preset,
+) -> Result<StatusResponse, RgbError> {
     execute_rgb_effect_with_plans(preset, |plans| {
-        let devices = device::discover().map_err(|error| RgbError::NotSent(error.to_string()))?;
-        let device = devices
-            .first()
-            .cloned()
-            .ok_or_else(|| RgbError::NotSent("no device yet".into()))?;
-        // Reject unsupported models before obtaining a writable endpoint.
-        require_bs2pro_model(device.model()).map_err(RgbError::NotSent)?;
-        let reports = plans.for_transport(device.transport());
-        let mut session =
-            Session::open_writable(device).map_err(|error| RgbError::NotSent(error.to_string()))?;
+        // Reject unsupported models before any write.
+        require_bs2pro_model(session.device.model()).map_err(RgbError::NotSent)?;
+        let reports = plans.for_transport(session.device.transport());
         let wake_status = session
             .wake()
             .map_err(|error| RgbError::NotSent(error.to_string()))?;
@@ -648,7 +645,7 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError
             // Owner gate stay intact; only an unconfirmed cooling state
             // is a hard failure that poisons the Owner.
             let after = session.status();
-            return match preserve_cooling(&mut session, baseline, after) {
+            return match preserve_cooling(session, baseline, after) {
                 Ok(_) => Err(RgbError::NotSent(format!(
                     "RGB upload failed ({error}) but cooling mode confirmed unchanged"
                 ))),
@@ -656,22 +653,24 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError
             };
         }
         let after = session.status();
-        preserve_cooling(&mut session, baseline, after).map_err(RgbError::Failed)
+        preserve_cooling(session, baseline, after).map_err(RgbError::Failed)
     })
 }
 
-pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, RgbError> {
-    let (mut session, before) =
-        prepare_command_session().map_err(RgbError::NotSent)?;
+pub fn execute_set_rgb_power(
+    session: &mut Session,
+    enabled: bool,
+) -> Result<StatusResponse, RgbError> {
+    let before = prepare_command_session(session).map_err(RgbError::NotSent)?;
     let baseline = cooling_baseline(&before).ok_or_else(|| {
         RgbError::NotSent("cooling state must be confirmed before RGB mutation".into())
     })?;
     let reports = crate::command::encode_set_rgb_power(session.device.transport(), enabled);
-    let status = finish_command(&mut session, &reports).map_err(RgbError::Failed)?;
+    let status = finish_command(session, &reports).map_err(RgbError::Failed)?;
     // Cooling safety first: put the pre-command mode back if 0x46 flipped
     // it, then confirm the strip flag itself.
     let mut confirmed =
-        preserve_cooling(&mut session, baseline, status).map_err(RgbError::Failed)?;
+        preserve_cooling(session, baseline, status).map_err(RgbError::Failed)?;
     let strip_on = session.query_rgb_power().map_err(RgbError::Failed)?;
     if strip_on != enabled {
         return Err(RgbError::Failed(
@@ -682,18 +681,15 @@ pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, RgbError> 
     Ok(confirmed)
 }
 
-/// Query the strip power flag on a fresh writable session (used once at
+/// Query the strip power flag on the persistent session (used once at
 /// daemon startup to seed the reported strip state).
-pub fn query_strip_power() -> Option<bool> {
-    let devices = device::discover().ok()?;
-    let device = devices.first()?.clone();
-    let mut session = Session::open_writable(device).ok()?;
+pub fn query_strip_power(session: &mut Session) -> Option<bool> {
     let _ = session.wake().ok()?;
     session.query_rgb_power().ok()
 }
 
-pub fn execute_set_standby(mode: u8) -> Result<StatusResponse, String> {
-    let (mut session, _) = prepare_command_session()?;
+pub fn execute_set_standby(session: &mut Session, mode: u8) -> Result<StatusResponse, String> {
+    prepare_command_session(session)?;
     let reports = crate::command::encode_set_standby(session.device.transport(), mode)
         .map_err(|error| error.to_string())?;
     let target = match mode {
@@ -701,33 +697,24 @@ pub fn execute_set_standby(mode: u8) -> Result<StatusResponse, String> {
         1 => "instant",
         _ => "delayed",
     };
-    finish_command_with(&mut session, &reports, |status| status.standby == Some(target))
+    finish_command_with(session, &reports, |status| status.standby == Some(target))
 }
 
-pub fn execute_set_automatic() -> Result<StatusResponse, String> {
-    let (mut session, _) = prepare_command_session()?;
+pub fn execute_set_automatic(session: &mut Session) -> Result<StatusResponse, String> {
+    prepare_command_session(session)?;
     let reports = crate::command::encode_set_automatic(session.device.transport());
-    finish_command_with(&mut session, &reports, |status| status.smart_mode == Some(true))
+    finish_command_with(session, &reports, |status| status.smart_mode == Some(true))
 }
 
-pub fn execute_set_manual(rpm: u16) -> Result<StatusResponse, String> {
-    let (mut session, before) = prepare_command_session()?;
+pub fn execute_set_manual(session: &mut Session, rpm: u16) -> Result<StatusResponse, String> {
+    let before = prepare_command_session(session)?;
     let limit = before.supply_max_rpm.ok_or_else(|| "supply is undecided".to_string())?;
     let reports = crate::command::encode_set_manual(session.device.transport(), rpm, limit)
         .map_err(|error| error.to_string())?;
-    finish_command(&mut session, &reports)
+    finish_command(session, &reports)
 }
 
-pub fn wake_and_status() -> StatusResponse {
-    let devices = match device::discover() {
-        Ok(devices) if !devices.is_empty() => devices,
-        _ => return StatusResponse::disconnected(),
-    };
-    let device = &devices[0];
-    let mut session = match Session::open_writable(device.clone()) {
-        Ok(s) => s,
-        Err(_) => return StatusResponse::disconnected(),
-    };
+pub fn wake_and_status(session: &mut Session) -> StatusResponse {
     let wake_status = match session.wake() {
         Ok(status) => status,
         Err(_) => return StatusResponse::disconnected(),
