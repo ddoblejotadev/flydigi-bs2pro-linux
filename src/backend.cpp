@@ -770,12 +770,25 @@ void Backend::dispatch(const QByteArray &line)
         // snapshots and gear metadata so the visual state never waits for the
         // next user click.
         refreshAll();
-    } else if (reply == QLatin1String("error"))
-        fail(object.value(QStringLiteral("message")).toString());
+    } else if (reply == QLatin1String("error")) {
+        const QString message = object.value(QStringLiteral("message")).toString();
+        // An RGB upload refused with cooling confirmed intact is a
+        // transient device-busy refusal, not a problem: the fan mode is
+        // untouched and the next tap applies. Keep the red banner for
+        // real errors only.
+        if (message.contains(QStringLiteral("cooling mode confirmed unchanged"))) {
+            qInfo().noquote() << "RGB upload deferred:" << message;
+            emit changed();
+        } else
+            fail(message);
+    }
 }
 
 void Backend::applyStatus(const QJsonObject &status)
 {
+    // A fresh status supersedes any earlier transient problem; errors
+    // that persist re-report on their own reply path.
+    m_problem.clear();
     m_connected = status.value(QStringLiteral("connected")).toBool(false);
     m_experimentalRgbEffects = m_connected
         && status.value(QStringLiteral("experimental_rgb_effects")).toBool(false);

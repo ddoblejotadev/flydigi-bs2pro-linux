@@ -319,6 +319,21 @@ private slots:
         QCOMPARE(requests.size(), 1);
     }
 
+    void rgbUploadRefusalWithConfirmedCoolingIsNotAProblem()
+    {
+        report({{"reply", "error"},
+                {"message", "RGB upload failed (missing HID ACK) but cooling mode confirmed unchanged"}});
+        QVERIFY(backend->problem().isEmpty());
+    }
+
+    void problemClearsOnNextStatus()
+    {
+        report({{"reply", "error"}, {"message", "boom"}});
+        QCOMPARE(backend->problem(), QString("boom"));
+        report({{"reply", "status"}, {"connected", true}});
+        QVERIFY(backend->problem().isEmpty());
+    }
+
     void customCurveDisconnected()
     {
         // A fresh Backend never starts and cannot contact the real daemon.

@@ -6,11 +6,18 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 
+#include <malloc.h>
+
 #include "backend.h"
 #include "main.h"
 
 int main(int argc, char *argv[])
 {
+    // Serve large allocations via mmap so freed blocks return to the OS
+    // instead of lingering in glibc arenas (measured ~3 MB PSS on the
+    // QML heap; small allocations stay on the fast sbrk path).
+    mallopt(M_MMAP_THRESHOLD, 64 * 1024);
+
     QApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("flydigi-bs2pro-linux"));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("Space Station"));
