@@ -1,7 +1,9 @@
 #include "backend.h"
 
 #include <QColor>
+#include <QFile>
 #include <QJsonArray>
+#include <QStandardPaths>
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QPointer>
@@ -113,6 +115,14 @@ private slots:
     void init()
     {
         QVERIFY(directory.isValid());
+        // Isolate persisted config (gui-state/preset-colors/custom curve)
+        // per test: Backend loads it at construction.
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        const QString configDir =
+            QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        QFile::remove(configDir + QStringLiteral("/gui-state.json"));
+        QFile::remove(configDir + QStringLiteral("/preset-colors.json"));
+        QFile::remove(configDir + QStringLiteral("/custom-curve.json"));
         // A failed init() skips cleanup(), so a previous server may still be
         // listening when the next data row starts.
         if (server.isListening())
@@ -192,58 +202,241 @@ private slots:
         auto *toggle = item("stripSwitch");
         QVERIFY(toggle);
         QVERIFY(toggle->isEnabled());
-        QVERIFY(toggle->property("checked").toBool());
-        QCOMPARE(toggle->property("text").toString(), QString("Strip on"));
+        QVERIFY(backend->stripOn());
+        QCOMPARE(item("stripSwitchLabel")->property("text").toString(), QString("RGB on"));
         click("stripSwitch");
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":65,\"indicators\":false,\"mode\":{\"mode\":\"off\"}},\"request\":\"set_lighting\"}\n"));
-        QVERIFY(!toggle->property("checked").toBool());
-        QCOMPARE(toggle->property("text").toString(), QString("Strip off"));
+        QVERIFY(!backend->stripOn());
+        QCOMPARE(item("stripSwitchLabel")->property("text").toString(), QString("RGB off"));
         click("stripSwitch");
         QTRY_COMPARE(requests.size(), 2);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":65,\"indicators\":false,\"mode\":{\"color\":{\"b\":86,\"g\":52,\"r\":18},\"mode\":\"static\"}},\"request\":\"set_lighting\"}\n"));
-        QVERIFY(toggle->property("checked").toBool());
-        // Readback must still update the binding after user interaction.
+        QVERIFY(backend->stripOn());
+        // Rapid triple press must not stick or snap back: backend state
+        // flips synchronously per click and the debounce sends one request.
+        click("stripSwitch");
+        click("stripSwitch");
+        click("stripSwitch");
+        QTRY_COMPARE(requests.size(), 3);
+        QCOMPARE(requests.last(), QByteArray(
+            "{\"lighting\":{\"brightness\":65,\"indicators\":false,\"mode\":{\"mode\":\"off\"}},\"request\":\"set_lighting\"}\n"));
+        QVERIFY(!backend->stripOn());
+        // Readback must still update the toggle after user interaction.
         for (const auto &mode : {QString("off"), QString("effect"), QString("static"), QString("off")}) {
             report({{"reply", "status"}, {"connected", true}, {"lighting", QJsonObject{
                 {"mode", QJsonObject{{"mode", mode}}}}}});
-            QCOMPARE(toggle->property("checked").toBool(), mode != "off");
-            QCOMPARE(toggle->property("text").toString(), mode != "off"
-                ? QString("Strip on") : QString("Strip off"));
+            QCOMPARE(backend->stripOn(), mode != "off");
+            QCOMPARE(item("stripSwitchLabel")->property("text").toString(), mode != "off"
+                ? QString("RGB on") : QString("RGB off"));
         }
         QTest::qWait(200);
-        QCOMPARE(requests.size(), 2); // Readback never sends another request.
+        QCOMPARE(requests.size(), 3); // Readback never sends another request.
         QCOMPARE(backend->lightColor(), QString("#123456"));
         QCOMPARE(backend->lightBrightness(), 65);
         QVERIFY(!backend->lightIndicators());
+        // Daemon-reported strip power syncs the toggle when no lighting
+        // config accompanies it (e.g. first status after a restart).
+        report({{"reply", "status"}, {"connected", true}, {"strip_on", true}});
+        QVERIFY(backend->stripOn());
+        report({{"reply", "status"}, {"connected", true}, {"strip_on", false}});
+        QVERIFY(!backend->stripOn());
     }
 
-    void lightingModeSelectorsPreserved()
+    void experimentalPresetsApplyOnTap()
+    {
+        // Tap-to-apply: no Send button, no confirmation dialog. Tapping a
+        // card uploads that preset immediately at the slider speed.
+        view->resize(640, 1200);
+        report({{"reply", "status"}, {"connected", true}});
+        QVERIFY(item("rgbPreset_Rainbow"));
+        QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
+        QVERIFY(!item("rgbEffectSend"));
+        QVERIFY(!view->findChild<QObject *>(QStringLiteral("rgbEffectConfirmation")));
+        QCOMPARE(requests.size(), 0);
+
+        // Capability on a USB cable: presets apply on tap even in Auto.
+        report({{"reply", "status"}, {"connected", true}, {"experimental_rgb_effects", true},
+                {"smart_mode", true}, {"fixed_gear", false}, {"transport", "cable"}});
+        QVERIFY(backend->smartMode());
+        QVERIFY(item("rgbPreset_Rainbow")->isEnabled());
+        QVERIFY(item("rgbEffectSpeed"));
+        backend->setRgbEffectSpeed(95);
+        QCOMPARE(backend->rgbEffectSpeed(), 95);
+        backend->setRgbEffectSpeed(100);
+        click("rgbPreset_Rainbow");
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.last(), QByteArray(
+            "{\"experimental\":true,\"lighting\":{\"effect\":\"Rainbow\",\"mode\":{\"mode\":\"effect\"},\"speed\":10},\"request\":\"set_lighting\"}\n"));
+        // The daemon powers the strip on for the upload; reflect that.
+        QVERIFY(backend->stripOn());
+        QVERIFY(item("rgbPreset_Rainbow")->property("selected").toBool());
+
+        // Releasing the speed slider reapplies the current preset.
+        auto *slider = item("rgbEffectSpeed");
+        QVERIFY(slider);
+        const QPoint sliderPos = slider->mapToScene(
+            QPointF(slider->width() * 0.8, slider->height() / 2)).toPoint();
+        QTest::mousePress(view.get(), Qt::LeftButton, Qt::NoModifier, sliderPos);
+        QTest::mouseMove(view.get(), QPoint(sliderPos.x() - 20, sliderPos.y()));
+        QTest::mouseRelease(view.get(), Qt::LeftButton, Qt::NoModifier,
+                            QPoint(sliderPos.x() - 20, sliderPos.y()));
+        QTRY_COMPARE(requests.size(), 2);
+        QVERIFY(requests.last().contains("\"effect\":\"Rainbow\""));
+        QVERIFY(requests.last().contains("\"speed\":"));
+
+        // Per-preset colors: a saved override rides along on tap-apply.
+        backend->setPresetColors(QStringLiteral("StaticSingle"),
+                                 QVariantList{QStringLiteral("#0000FF")});
+        QVERIFY(backend->hasPresetColorOverride(QStringLiteral("StaticSingle")));
+        click("rgbPreset_StaticSingle");
+        QTRY_COMPARE(requests.size(), 3);
+        QVERIFY(requests.last().contains("\"effect\":\"StaticSingle\""));
+        QVERIFY(requests.last().contains("\"colors\":[{\"b\":255,\"g\":0,\"r\":0}]"));
+        QCOMPARE(backend->presetEffect(), QStringLiteral("StaticSingle"));
+
+        // Editor dialog: HSV picker recolors the selected chip, name +
+        // Apply saves it, and the card badge shows the saved name.
+        click("presetEdit_StaticSingle");
+        auto *editor = view->findChild<QObject *>(QStringLiteral("presetEditorDialog"));
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->property("visible").toBool());
+        // Preview loops over the official frame count (LoopEnd+1), not all
+        // ten slots: StaticSingle is a single held frame, no black tail.
+        QCOMPARE(editor->property("loopLength").toInt(), 1);
+        QVERIFY(item("presetEditorReset"));
+        QVERIFY(item("presetEditorApply"));
+        QVERIFY(item("presetPicker"));
+        QVERIFY(item("presetPickerHue"));
+        auto *hue = item("presetPickerHue");
+        const QPoint huePos = hue->mapToScene(QPointF(2, hue->height() / 2)).toPoint();
+        QTest::mousePress(view.get(), Qt::LeftButton, Qt::NoModifier, huePos);
+        QTest::mouseRelease(view.get(), Qt::LeftButton, Qt::NoModifier, huePos);
+        const QVariantList draft = editor->property("draftColors").toList();
+        QVERIFY(!draft.isEmpty());
+        QVERIFY(draft.first().toString() != QStringLiteral("#0000FF"));
+        item("presetEditorName")->setProperty("text", QStringLiteral("Azul pro"));
+        click("presetEditorApply");
+        QTRY_COMPARE(requests.size(), 4);
+        QVERIFY(requests.last().contains("\"effect\":\"StaticSingle\""));
+        QCOMPARE(item("presetBadge_StaticSingle")->property("text").toString(),
+                 QStringLiteral("Azul pro"));
+        click("presetEdit_StaticSingle");
+        QTRY_VERIFY(editor->property("visible").toBool());
+        // A fresh white chip must take color from the Hue slider alone:
+        // saturation starts at 0, so the picker raises it on hue drags.
+        click("presetEditorAdd");
+        QTest::qWait(150); // let the Flow layout settle after the new chip
+        click("presetChip_1");
+        QVERIFY(item("presetSwatch_blue"));
+        auto *hueSlider = item("presetPickerHue");
+        QVERIFY(hueSlider);
+        const QPoint hueRight = hueSlider->mapToScene(
+            QPointF(hueSlider->width() - 2, hueSlider->height() / 2)).toPoint();
+        QTest::mousePress(view.get(), Qt::LeftButton, Qt::NoModifier, hueRight);
+        QTest::mouseRelease(view.get(), Qt::LeftButton, Qt::NoModifier, hueRight);
+        const QVariantList draftAfterAdd = editor->property("draftColors").toList();
+        QVERIFY(draftAfterAdd.size() > 1);
+        QVERIFY(draftAfterAdd.at(1).toString() != QStringLiteral("#FFFFFF"));
+        click("presetEditorReset");
+        QVERIFY(!backend->hasPresetColorOverride(QStringLiteral("StaticSingle")));
+        QCOMPARE(item("presetBadge_StaticSingle")->property("text").toString(),
+                 QStringLiteral("Default"));
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+        QCOMPARE(requests.size(), 4);
+
+        // Loop lengths follow the firmware conversion per effect.
+        backend->setRgbEffectSpeed(100);
+        click("presetEdit_Rainbow");
+        QTRY_VERIFY(editor->property("visible").toBool());
+        QCOMPARE(editor->property("loopLength").toInt(), 7);
+        // Preview pace tracks the device LoopTime for the draft speed
+        // (100% here, set earlier): (101 - 100) * 80ms per frame.
+        auto *previewTimer = view->findChild<QObject *>(QStringLiteral("presetPreviewTimer"));
+        QVERIFY(previewTimer);
+        QCOMPARE(previewTimer->property("interval").toInt(), 80);
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+        click("presetEdit_Breathing");
+        QTRY_VERIFY(editor->property("visible").toBool());
+        QCOMPARE(editor->property("loopLength").toInt(), 2);
+        QTest::keyClick(view.get(), Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+        QCOMPARE(requests.size(), 4);
+
+        // Capability revoked: cards disable and taps send nothing.
+        report({{"reply", "status"}, {"connected", true}});
+        QVERIFY(!backend->experimentalRgbEffects());
+        QVERIFY(!item("rgbPreset_Rainbow")->isEnabled());
+        QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
+        QCOMPARE(requests.size(), 4);
+
+        report({{"reply", "status"}, {"connected", false}, {"experimental_rgb_effects", true}});
+        QVERIFY(!backend->experimentalRgbEffects());
+        QVERIFY(!backend->sendExperimentalRgbEffect(QStringLiteral("StaticSingle")));
+        QCOMPARE(requests.size(), 4);
+    }
+
+    void curvePresetSelectionEngagesAuto()
+    {
+        // Quiet/Performance select a curve AND resume Auto, so they must be
+        // clickable while Manual is active, not only in Smart mode.
+        view->resize(640, 1200);
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", false},
+                {"fixed_gear", true}, {"target_rpm", 2400}, {"curve_preset", "performance"}});
+        QVERIFY(!backend->smartMode());
+        auto *quiet = item("curvePreset_quiet");
+        QVERIFY(quiet);
+        QVERIFY(quiet->isEnabled());
+        click("curvePreset_quiet");
+        QTRY_VERIFY(!requests.isEmpty());
+        bool sentPreset = false;
+        bool sentAuto = false;
+        for (const auto &line : requests) {
+            sentPreset |= line.contains("\"preset\":\"quiet\"");
+            sentAuto |= line.contains("\"request\":\"set_automatic\"");
+        }
+        QVERIFY(sentPreset);
+        QVERIFY(sentAuto);
+        QVERIFY(backend->smartMode());
+        QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
+        // Daemon status polls carry curve_preset; the highlight must
+        // survive them instead of flickering off between get_config calls.
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", true},
+                {"curve_preset", "quiet"}});
+        QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
+    }
+
+    void unsupportedLightingModesAreHidden()
     {
         view->resize(640, 1200);
         report({{"reply", "status"}, {"connected", true}});
         auto *toggle = item("stripSwitch");
         QVERIFY(toggle);
-
-        auto *off = item("lightMode_off");
-        auto *color = item("lightMode_static");
-        auto *effect = item("lightMode_effect");
-        QVERIFY(off && color && effect);
-        QVERIFY(off->isEnabled());
-        QVERIFY(!color->isEnabled());
-        QVERIFY(!effect->isEnabled());
-
-        requests.clear();
-        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier,
-                          color->mapToScene(QPointF(color->width() / 2, color->height() / 2)).toPoint());
-        QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier,
-                          effect->mapToScene(QPointF(effect->width() / 2, effect->height() / 2)).toPoint());
-        QTest::qWait(100);
+        QVERIFY(toggle->isEnabled());
+        QVERIFY(!item("lightMode_off"));
+        QVERIFY(!item("lightMode_static"));
+        QVERIFY(!item("lightMode_effect"));
+        QVERIFY(!backend->stripOn());
         QCOMPARE(requests.size(), 0);
-        QVERIFY(off->property("selected").toBool());
-        QVERIFY(!toggle->property("checked").toBool());
+    }
+
+    void standbySelectionSendsCommand()
+    {
+        view->resize(640, 1200);
+        report({{"reply", "status"}, {"connected", true}, {"standby", "off"}});
+        QCOMPARE(backend->standby(), QString("off"));
+        QVERIFY(item("standby_delayed"));
+        click("standby_delayed");
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.last(), QByteArray(
+            "{\"request\":\"set_standby\",\"standby\":\"delayed\"}\n"));
+        // Readback drives the segment, not just the optimistic click.
+        report({{"reply", "status"}, {"connected", true}, {"standby", "instant"}});
+        QCOMPARE(backend->standby(), QString("instant"));
     }
 
     void lightingSwitchKeyboardAndDisconnect()
@@ -252,17 +445,19 @@ private slots:
         auto *toggle = item("stripSwitch");
         QVERIFY(toggle);
         report({{"reply", "status"}, {"connected", true}});
+        QVERIFY(toggle->isEnabled());
         toggle->forceActiveFocus(Qt::TabFocusReason);
         QVERIFY(toggle->hasActiveFocus());
         QTest::keyClick(view.get(), Qt::Key_Space);
         QTRY_COMPARE(requests.size(), 1);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":100,\"indicators\":true,\"mode\":{\"color\":{\"b\":238,\"g\":211,\"r\":34},\"mode\":\"static\"}},\"request\":\"set_lighting\"}\n"));
-        QVERIFY(toggle->property("checked").toBool());
+        QVERIFY(backend->stripOn());
         QTest::keyClick(view.get(), Qt::Key_Space);
         QTRY_COMPARE(requests.size(), 2);
         QCOMPARE(requests.last(), QByteArray(
             "{\"lighting\":{\"brightness\":100,\"indicators\":true,\"mode\":{\"mode\":\"off\"}},\"request\":\"set_lighting\"}\n"));
+        QVERIFY(!backend->stripOn());
         report({{"reply", "status"}, {"connected", false}});
         QVERIFY(!toggle->isEnabled());
         QSignalSpy changed(backend.get(), &Backend::changed);
@@ -273,7 +468,7 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(requests.size(), 2);
         QCOMPARE(changed.count(), 0);
-        QVERIFY(!toggle->property("checked").toBool());
+        QVERIFY(!backend->stripOn());
         QCOMPARE(backend->lightMode(), QString("off"));
         QCOMPARE(backend->lightColor(), QString("#22D3EE"));
         QCOMPARE(backend->lightBrightness(), 100);
@@ -314,12 +509,14 @@ private slots:
                 {"target_rpm", 1700}, {"curve_preset", "quiet"}});
         QVERIFY(item("curvePreset_quiet"));
         QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
-        // Presets are unavailable until Auto is selected.
-        QVERIFY(!item("curvePreset_quiet")->isEnabled());
-        click("automaticMouseArea");
+        // Presets are selectable in Manual; choosing one resumes Auto.
+        // The active preset is already "quiet", so only Auto resumes.
+        QVERIFY(item("curvePreset_quiet")->isEnabled());
+        click("curvePreset_quiet");
         QTRY_COMPARE(requests.size(), 1);
-        QCOMPARE(requests.first(), QByteArray("{\"request\":\"set_automatic\"}\n"));
+        QCOMPARE(requests.at(0), QByteArray("{\"request\":\"set_automatic\"}\n"));
         QVERIFY(item("curvePreset_quiet")->property("highlighted").toBool());
+        requests.clear();
         report({{"reply", "status"}, {"connected", true}, {"smart_mode", true}});
         checkUi(true, false, {}, "Smart Speed active");
         for (const auto &name : {QString("performance"), QString("quiet")}) {
@@ -464,8 +661,10 @@ private slots:
         report({{"reply", "status"}, {"connected", true}, {"fixed_gear", true}, {"target_rpm", 2400}});
         QVERIFY(item("manualMode")->property("selected").toBool());
         QVERIFY(item("gearLevel_standard_2400")->isEnabled());
-        QVERIFY(!item("editCustomCurve")->isEnabled());
-        QVERIFY(!item("curvePreset_quiet")->isEnabled());
+        // Curve presets and the editor stay available in Manual; choosing
+        // a preset resumes Auto (see curvePresets).
+        QVERIFY(item("editCustomCurve")->isEnabled());
+        QVERIFY(item("curvePreset_quiet")->isEnabled());
     }
 
     void closingDraftPreservesManualAndGearControls()

@@ -1,0 +1,13 @@
+[Unit]
+Description=Flydigi BS2 Pro Linux Daemon
+After=bluetooth.target
+
+[Service]
+Type=simple
+Environment=FLYDIGI_SOCKET=%t/flydigi-bs2pro-linux.sock
+ExecStart=/usr/bin/flydigi-bs2pro-linux-daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

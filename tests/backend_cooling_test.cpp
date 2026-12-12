@@ -1,6 +1,8 @@
 #include "backend.h"
 
+#include <QFile>
 #include <QJsonArray>
+#include <QStandardPaths>
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QPointer>
@@ -50,6 +52,75 @@ private:
     }
 
 private slots:
+    void presetPreviewFramesMatchServiceConversion()
+    {
+        // Frames mirror the service ConvertFrameColor with ledCount=6.
+        const QVariantList rainbow = backend->presetPreviewFrame("Rainbow", {"#FF0000"}, 0);
+        QCOMPARE(rainbow, QVariantList({QStringLiteral("#FF0000"), QStringLiteral("#FF7F00"),
+                                        QStringLiteral("#FFFF00"), QStringLiteral("#00FF00"),
+                                        QStringLiteral("#0000FF"), QStringLiteral("#4B0082")}));
+        const QVariantList breathing0 = backend->presetPreviewFrame("Breathing", {"#FF0000"}, 0);
+        QCOMPARE(breathing0, QVariantList(6, QStringLiteral("#000000")));
+        const QVariantList breathing1 = backend->presetPreviewFrame("Breathing", {"#FF0000"}, 1);
+        QCOMPARE(breathing1, QVariantList(6, QStringLiteral("#FF0000")));
+        const QVariantList breathing3 = backend->presetPreviewFrame("Breathing", {"#FF0000"}, 3);
+        QCOMPARE(breathing3, QVariantList(6, QStringLiteral("#000000")));
+        const QVariantList rotation0 = backend->presetPreviewFrame(
+            "Rotation", {"#FF0000", "#00FF00", "#0000FF"}, 0);
+        QCOMPARE(rotation0, QVariantList({QStringLiteral("#FF0000"), QStringLiteral("#00FF00"),
+                                          QStringLiteral("#0000FF"), QStringLiteral("#000000"),
+                                          QStringLiteral("#000000"), QStringLiteral("#000000")}));
+        const QVariantList rotation1 = backend->presetPreviewFrame(
+            "Rotation", {"#FF0000", "#00FF00", "#0000FF"}, 1);
+        QCOMPARE(rotation1.at(0).toString(), QStringLiteral("#00FF00"));
+        const QVariantList wave = backend->presetPreviewFrame("Wave", {"#0074FF"}, 0);
+        QCOMPARE(wave, QVariantList({QStringLiteral("#000000"), QStringLiteral("#002655"),
+                                     QStringLiteral("#004DAA"), QStringLiteral("#0074FF"),
+                                     QStringLiteral("#004DAA"), QStringLiteral("#002655")}));
+        const QVariantList statik = backend->presetPreviewFrame("StaticSingle", {"#0074FF"}, 5);
+        QCOMPARE(statik, QVariantList(6, QStringLiteral("#0074FF")));
+    }
+
+    void presetColorsPersistAndReset()
+    {
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        backend->setPresetColors("Wave", {"#112233", "#445566"}, "Mi ola", 80);
+        QVERIFY(backend->hasPresetColorOverride("Wave"));
+        QCOMPARE(backend->presetColorList("Wave"),
+                 QVariantList({QStringLiteral("#112233"), QStringLiteral("#445566")}));
+        QCOMPARE(backend->presetCustomName("Wave"), QStringLiteral("Mi ola"));
+        QCOMPARE(backend->presetSpeedFor("Wave"), 80);
+        Backend reloaded;
+        QCOMPARE(reloaded.presetColorList("Wave"),
+                 QVariantList({QStringLiteral("#112233"), QStringLiteral("#445566")}));
+        QCOMPARE(reloaded.presetCustomName("Wave"), QStringLiteral("Mi ola"));
+        QCOMPARE(reloaded.presetSpeedFor("Wave"), 80);
+        reloaded.resetPresetColors("Wave");
+        QVERIFY(!reloaded.hasPresetColorOverride("Wave"));
+        QCOMPARE(reloaded.presetCustomName("Wave"), QStringLiteral(""));
+        QCOMPARE(reloaded.presetColorList("Wave"), QVariantList({QStringLiteral("#0074FF")}));
+    }
+
+    void guiStatePersistsAcrossInstances()
+    {
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        backend->setRgbEffectSpeed(40);
+        backend->setPresetEffect("Wave");
+        backend->setStrip(true);
+        Backend reloaded;
+        QCOMPARE(reloaded.rgbEffectSpeed(), 40);
+        QCOMPARE(reloaded.presetEffect(), QStringLiteral("Wave"));
+        QCOMPARE(reloaded.lightMode(), QStringLiteral("static"));
+        QVERIFY(reloaded.stripOn());
+        // Unknown preset names are ignored, never persisted.
+        reloaded.setPresetEffect("bogus");
+        QCOMPARE(reloaded.presetEffect(), QStringLiteral("Wave"));
+        // Restore defaults so later tests in this process start clean.
+        reloaded.setRgbEffectSpeed(95);
+        reloaded.setPresetEffect("Rainbow");
+        reloaded.setStrip(false);
+    }
+
     void localCustomCurvePersistsWithoutSending()
     {
         qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
@@ -72,6 +143,14 @@ private slots:
     void init()
     {
         QVERIFY(directory.isValid());
+        // Isolate persisted config (gui-state/preset-colors/custom curve)
+        // per test: Backend loads it at construction.
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        const QString configDir =
+            QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        QFile::remove(configDir + QStringLiteral("/gui-state.json"));
+        QFile::remove(configDir + QStringLiteral("/preset-colors.json"));
+        QFile::remove(configDir + QStringLiteral("/custom-curve.json"));
         QVERIFY(server.listen(directory.filePath("daemon.sock")));
         connect(&server, &QLocalServer::newConnection, this, [this] {
             while (auto *socket = server.nextPendingConnection()) {
@@ -238,6 +317,21 @@ private slots:
         QVERIFY(!backend->smartMode());
         QVERIFY(backend->property("curves").toList().isEmpty());
         QCOMPARE(requests.size(), 1);
+    }
+
+    void rgbUploadRefusalWithConfirmedCoolingIsNotAProblem()
+    {
+        report({{"reply", "error"},
+                {"message", "RGB upload failed (missing HID ACK) but cooling mode confirmed unchanged"}});
+        QVERIFY(backend->problem().isEmpty());
+    }
+
+    void problemClearsOnNextStatus()
+    {
+        report({{"reply", "error"}, {"message", "boom"}});
+        QCOMPARE(backend->problem(), QString("boom"));
+        report({{"reply", "status"}, {"connected", true}});
+        QVERIFY(backend->problem().isEmpty());
     }
 
     void customCurveDisconnected()

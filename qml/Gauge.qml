@@ -16,6 +16,9 @@ Item {
     property string modeLabel: "UNKNOWN"
     property color modeColor: Theme.muted
 
+    // The dial never grows past a sane size: in a tall two-column cell it
+    // stays centered instead of ballooning/clipping at the card edges.
+    readonly property real dialSize: Math.min(width, height, 640)
     readonly property real clamped: Math.min(value, ceiling) / Math.max(ceiling, 1)
     readonly property int percent: Math.round(100 * clamped)
     readonly property color arcColor: manual ? Theme.warn : Theme.accent
@@ -39,7 +42,7 @@ Item {
 
             const cx = width / 2;
             const cy = height / 2;
-            const radius = Math.min(width, height) / 2 - 30;
+            const radius = root.dialSize / 2 - 30;
             const start = 135 * Math.PI / 180;
             const span = 270 * Math.PI / 180;
 
@@ -130,7 +133,7 @@ Item {
             text: Math.round(root.value)
             color: Theme.text
             font.family: Theme.mono
-            font.pixelSize: Math.max(28, Math.min(64, Math.round(Math.min(root.width, root.height) * 0.18)))
+            font.pixelSize: Math.max(28, Math.min(64, Math.round(root.dialSize * 0.18)))
             font.weight: Font.Bold
         }
 

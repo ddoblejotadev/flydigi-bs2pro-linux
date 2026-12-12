@@ -69,7 +69,7 @@ Window {
             anchors.fill: parent
             clip: true
             contentWidth: width
-            contentHeight: pageLayout.implicitHeight + 48
+            contentHeight: Math.max(pageLayout.implicitHeight + 40, height)
             boundsBehavior: Flickable.StopAtBounds
 
             ScrollBar.vertical: ScrollBar {
@@ -81,6 +81,7 @@ Window {
                 x: 20
                 y: 20
                 width: Math.max(0, pageFlickable.width - 40)
+                height: Math.max(implicitHeight, pageFlickable.height - 40)
                 spacing: 16
 
             // Header ---------------------------------------------------------
@@ -178,15 +179,26 @@ Window {
             // Body -----------------------------------------------------------
             GridLayout {
                 id: bodyLayout
+                objectName: "bodyLayout"
                 Layout.fillWidth: true
-                columns: window.width >= 980 ? 2 : 1
+                Layout.fillHeight: true
+                columns: window.width >= 1500 ? 3 : (window.width >= 980 ? 2 : 1)
                 columnSpacing: 18
                 rowSpacing: 18
 
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: bodyLayout.columns >= 2
+                    Layout.preferredWidth: bodyLayout.columns === 3 ? Math.min(660, window.width * 0.38) : -1
+                    spacing: 18
+
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.fillHeight: bodyLayout.columns === 2
-                    Layout.preferredHeight: bodyLayout.columns === 2 ? -1 : Math.max(280, Math.min(420, window.width * 0.6))
+                    // The card fills the cell beside the controls; the dial
+                    // caps itself inside (Gauge.dialSize) instead of the
+                    // cell showing empty page background below it.
+                    Layout.fillHeight: bodyLayout.columns >= 2
+                    Layout.preferredHeight: bodyLayout.columns >= 2 ? -1 : Math.max(280, Math.min(420, window.width * 0.6))
                     Layout.minimumHeight: 260
                     radius: Theme.radius
                     color: Theme.surface
@@ -241,26 +253,33 @@ Window {
                     }
                 }
 
-                ColumnLayout {
-                    id: sideColumn
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: bodyLayout.columns === 2 ? 430 : -1
-                    Layout.maximumWidth: bodyLayout.columns === 2 ? 430 : -1
-                    spacing: 18
-
                     TempList {
                         Layout.fillWidth: true
                     }
+                }
+
+                ColumnLayout {
+                    id: sideColumn
+                    Layout.fillWidth: true
+                    Layout.fillHeight: bodyLayout.columns >= 2
+                    Layout.columnSpan: bodyLayout.columns === 3 ? 2 : 1
+                    Layout.preferredWidth: bodyLayout.columns === 3 ? window.width * 0.58 : (bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1)
+                    Layout.maximumWidth: bodyLayout.columns === 2 ? Math.min(560, Math.max(430, window.width * 0.30)) : -1
+                    spacing: 18
 
                     Controls {
                         objectName: "coolingControls"
+                        splitLayout: bodyLayout.columns === 3
+                        compact: window.height < 950
                         Layout.fillWidth: true
+                        Layout.fillHeight: bodyLayout.columns >= 2
                     }
                 }
             }
 
             // Footer ---------------------------------------------------------
             RowLayout {
+                objectName: "curvesFooter"
                 Layout.fillWidth: true
                 spacing: 10
 

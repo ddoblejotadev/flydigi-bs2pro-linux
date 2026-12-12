@@ -1,227 +1,169 @@
 # Flydigi BS2 Pro Control for Linux
 
 [![CI](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/actions/workflows/ci.yml)
-[![GitHub stars](https://img.shields.io/github/stars/ddoblejotadev/flydigi-bs2pro-linux?style=social)](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/stargazers)
-[![License](https://img.shields.io/github/license/ddoblejotadev/flydigi-bs2pro-linux)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/ddoblejotadev/flydigi-bs2pro-linux)](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/ddoblejotadev/flydigi-bs2pro-linux/total)](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases)
+[![License: MIT](https://img.shields.io/github/license/ddoblejotadev/flydigi-bs2pro-linux)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86_64-lightgrey)]()
 
-A native Qt 6/QML control panel for the Flydigi BS2 Pro cooler on Linux. It provides a resident desktop dashboard, official cooling gears, Smart Speed/AUTO, a bounded custom curve editor, and the lighting controls supported by the **built-in Linux daemon**.
+A native control panel for the **Flydigi BS2 Pro** cooler on Linux: live RPM gauge and temperature sensors, host-side AUTO curves (Quiet / Performance / Custom), the four manual gears, standby control, and the side-strip RGB lighting — presets, a color-sequence editor, and separate strip power — all driven by a built-in Rust daemon that owns the hardware.
 
-![Flydigi BS2 Pro dashboard](docs/screenshot.png)
+![BS2 Pro dashboard](docs/screenshot.png)
 
-> **Architecture:** This project includes a **built-in daemon** that owns hardware access (HID/Bluetooth) and communicates with the GUI through a Unix socket. No external daemon dependency is required.
+**Highlights**
 
-## Quick install
+- 🎛️ **Real cooling control** — AUTO follows your CPU temperature with Quiet, Performance, or your own 8-point curve; manual gears are separate stored levels, and unavailable levels are disabled when your power supply caps them.
+- 🌈 **That actually animates** — eight RGB presets (Static, Breathing, Wave, Rainbow, Flash, Streaming, Multi-color, Rotation) apply on tap over USB, with a live-preview editor for color sequences, per-preset speed and naming. Changing lights never knocks the fan out of AUTO.
+- 🪶 **Lightweight resident daemon** — the Rust daemon idles at ~2 MB of RAM and only talks to the GUI over a local Unix socket. Event-driven, no polling loops burning CPU.
+- 🧳 **Portable install** — a single AppImage (GUI + daemon + Qt runtime) or the guided `flydigi-installer`, which verifies checksums, swaps versions atomically, keeps the previous one for rollback, and offers the one-time device-permission rule.
 
-### AppImage — any Linux distribution
+| Preset editor | Compact window |
+| --- | --- |
+| ![Preset editor](docs/screenshot-editor.png) | ![Compact layout](docs/screenshot-compact.png) |
 
-1. Download the latest `flydigi-bs2pro-linux-*-x86_64.AppImage` from [Releases](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases).
-2. Mark it executable in your file manager, or run:
+The layout adapts from wide three-column dashboards to compact windows without scrolling or tiny fonts.
 
-   ```sh
-   chmod +x flydigi-bs2pro-linux-*.AppImage
-   ```
+## Install
 
-3. Double-click the AppImage to launch it. The application does not require a terminal.
-4. The built-in daemon handles hardware access automatically.
-
-The AppImage contains the GUI, the built-in daemon, and the Qt/QML runtime. No external daemon dependency.
-
-To install or update interactively, download `flydigi-installer` from the same release and run this **single line**:
+### Recommended: the installer (install + update in one)
 
 ```sh
 mkdir -p ~/.local/bin && curl --fail --location --output ~/.local/bin/flydigi-installer https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/latest/download/flydigi-installer && chmod +x ~/.local/bin/flydigi-installer && ~/.local/bin/flydigi-installer
 ```
 
-This command downloads an executable installer, not a shell script. The installer shows the installed/latest version and release notes, verifies `SHA256SUMS` before replacing the AppImage, asks for confirmation, and keeps the previous version for rollback. It does not use `sudo` or control the cooler daemon. If you prefer a graphical download, download `flydigi-installer` from the release page, mark it executable, and open it from a terminal.
+The installer shows the installed and latest versions with release notes, downloads the AppImage, **verifies its SHA256SUMS**, and only then replaces the current version atomically — the previous version stays available for rollback. Your configuration in `~/.config/flydigi-bs2pro-linux/` is never touched. After installing, it asks once whether to install the device permission rule (the only step that uses `sudo`, only after you confirm). To update later, just run `flydigi-installer` again — or use the flags: `--check`, `--install [--yes] [--udev]`, `--udev`, `--rollback`.
 
-### Debian, Ubuntu, Linux Mint, and derivatives
+### Manual AppImage — any Linux distribution
 
-1. Download `flydigi-bs2pro-linux_*_amd64.deb` from [Releases](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases).
-2. Open it with the graphical package installer, or run:
+1. Download the latest `flydigi-bs2pro-linux-*-x86_64.AppImage` from [Releases](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases).
+2. Make it executable: `chmod +x flydigi-bs2pro-linux-*.AppImage`
+3. Allow your user to access the cooler (one time only):
 
    ```sh
-   sudo apt install ./flydigi-bs2pro-linux_*_amd64.deb
+   curl -fsSL -o /tmp/70-flydigi-bs2pro-linux.rules https://raw.githubusercontent.com/ddoblejotadev/flydigi-bs2pro-linux/main/packaging/70-flydigi-bs2pro-linux.rules && sudo install -m644 /tmp/70-flydigi-bs2pro-linux.rules /etc/udev/rules.d/70-flydigi-bs2pro-linux.rules && sudo udevadm control --reload-rules
    ```
 
-3. Open **Flydigi BS2 Pro Control** from the application menu.
+   Then replug the cooler if it was already connected.
+4. Double-click the AppImage (or run it from a terminal). No terminal required, and no separate daemon to install — the AppImage carries the GUI, the daemon, and the Qt/QML runtime. On minimal systems you may need `libfuse2` installed for AppImages.
 
-The `.deb` installs the GUI, the built-in daemon, desktop entry, icon, and QML resources. No external daemon required.
-
-### Arch Linux and Omarchy
-
-A native Arch package definition is available at `packaging/arch/PKGBUILD`. It is validated locally with `makepkg`, but it is **not published to the AUR yet**. The package tracks the stable `v0.1.27` release tarball; unpublished branch commits are never pulled implicitly.
-
-To build and install the package locally from a repository checkout:
+### Debian, Ubuntu, Linux Mint and derivatives
 
 ```sh
-cd packaging/arch
-makepkg -si
+sudo apt install ./flydigi-bs2pro-linux_*_amd64.deb
 ```
 
-The package installs the GUI, built-in daemon, user systemd service, wrapper, desktop entry, icon, QML resources, and session-scoped udev rule. Launching the desktop entry starts the user daemon through the wrapper. Optional persistent activation is explicit:
+Download the `.deb` from [Releases](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases). It installs the GUI, daemon, desktop entry, icon, and the session-scoped udev rule. Launch **Flydigi BS2 Pro Control** from your application menu.
+
+### Arch Linux
+
+A local `PKGBUILD` lives in `packaging/arch/` (validated with `makepkg`; not published to the AUR yet):
 
 ```sh
-systemctl --user enable --now flydigi-bs2pro-linux-daemon.service
+cd packaging/arch && makepkg -si
 ```
-
-AppImage and `.deb` remain separate channels. Use the AppImage for the easiest local installation:
-
-```sh
-mkdir -p ~/.local/opt/flydigi-bs2pro-linux
-install -m755 flydigi-bs2pro-linux-*.AppImage ~/.local/opt/flydigi-bs2pro-linux/flydigi-bs2pro-linux.AppImage
-```
-
-Then launch it from the file manager. To add it to the application menu, create `~/.local/share/applications/flydigi-bs2pro-linux.desktop`:
-
-```ini
-[Desktop Entry]
-Type=Application
-Name=Flydigi BS2 Pro Control
-Comment=Control a Flydigi BS2 Pro cooler
-Exec=/home/YOUR_USER/.local/opt/flydigi-bs2pro-linux/flydigi-bs2pro-linux.AppImage
-Icon=flydigi-bs2pro-linux
-Terminal=false
-Categories=System;HardwareSettings;Settings;
-```
-
-Replace `YOUR_USER`, copy `packaging/flydigi-bs2pro-linux.svg` to `~/.local/share/icons/hicolor/scalable/apps/`, and refresh the desktop database if your environment requires it. Omarchy users can then launch it from the application launcher.
 
 ### Build from source
 
-Dependencies: Linux, Qt 6.5+ (`Core`, `Gui`, `Qml`, `Quick`, `Network`, `Widgets`, `Test`), Rust 1.75+, and CMake 3.21+.
+Needs Linux, Qt 6.5+ (`Core`, `Gui`, `Qml`, `Quick`, `Network`, `Widgets`, `Test`), Rust 1.75+, and CMake 3.21+.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
+cargo test --manifest-path daemon/Cargo.toml --locked
 cmake --install build --prefix "$HOME/.local"
 ```
 
-The installed executable is `flydigi-bs2pro-linux`; the daemon is built and installed as `flydigi-bs2pro-linux-daemon`; the desktop entry appears as **Flydigi BS2 Pro Control**.
-
-## Architecture
-
-```
-┌─────────────────┐     Unix socket      ┌──────────────────┐
-│   GUI (Qt/QML)  │ ◄──────────────────► │  Built-in Daemon │
-└─────────────────┘  (newline JSON)      └────────┬─────────┘
-                                                  │
-                                    ┌─────────────┴─────────────┐
-                                    ▼                           ▼
-                              HID USB                        Bluetooth
-                                    │                           │
-                              /dev/hidraw*                    /dev/hidraw*
-```
-
-- **GUI** (`flydigi-bs2pro-linux`): Qt 6/QML resident dashboard with system tray integration.
-- **Daemon** (`flydigi-bs2pro-linux-daemon`): Owns HID/Bluetooth access, exposes newline-delimited JSON over Unix socket at `/run/user/$UID/flydigi-bs2pro-linux.sock`.
-- **No external daemon required** — the daemon is built and shipped with the project.
-
-## What works
+## Features
 
 ### Cooling
 
-- Explicit AUTO/Smart Speed state from semantic daemon readback; mode changes are not accepted from `connected=true` alone.
-- Manual mode and stored gears remain separate from the official Smart Speed presets; the GUI selects a validated gear level instead of a free-form RPM slider.
-- Host-side AUTO uses the CPU Package hwmon sensor and is labeled `community-thrm-provisional`; this is not a claim of exact Windows curve parity.
-- Official fixed gears with three speed levels:
+- **AUTO (Smart Speed)** drives the fan from the CPU Package temperature reported by hwmon, using one of three curves — **Quiet** (later, lower, quieter), **Performance** (earlier, fuller), or **Custom** (your own 8-point curve, 30–100 °C, supply-aware). The curves are provisional community curves (`community-thrm-provisional`), not a claim of exact Windows parity.
+- **Manual gears** are the cooler's four stored gears with three fixed levels each:
 
-  | Gear | RPM levels |
+  | Gear | Levels (RPM) |
   | --- | --- |
-  | Quiet | 1300, 1700, 1900 |
-  | Standard | 2100, 2400, 2700 |
-  | Strong | 2800, 3000, 3300 |
-  | Overclock | 3500, 3700, 4000 |
+  | Quiet | 1300 · 1700 · 1900 |
+  | Standard | 2100 · 2400 · 2700 |
+  | Strong | 2800 · 3000 · 3300 |
+  | Overclock | 3500 · 3700 · 4000 |
 
-- Supply limits disable unavailable levels instead of sending invalid requests.
-- Quiet, Performance, and Custom Smart Speed presets.
-- Eight-point custom curve editor with 30–100 °C temperature bounds and supply-aware RPM validation.
-- In AUTO, Custom opens the editor when no local curve exists; otherwise it submits the saved points. Edit reloads the locally saved curve.
-- **Save locally** stores `custom-curve.json` in Qt's application configuration directory without changing cooling. **Submit custom** sends the current draft to the daemon without saving it; submission is not confirmation.
-- Local curves survive application restarts. A curve exceeding the current supply limit must be edited before it can be applied. Closing the editor discards unsaved edits.
-- State changes are shown as active only after daemon confirmation.
+- Levels above your supply limit (e.g. 2700 RPM on a laptop USB supply) are shown disabled instead of being sent.
+- Selecting a curve preset while in Manual resumes AUTO. Mode changes apply only after daemon readback confirms them.
+- **Standby** (Off / Instant / Delayed) sets the cooler's own sleep behavior. The daemon's wake keepalive echoes the reported mode instead of clobbering it; while the cooler sleeps, AUTO pauses and resumes on wake. *Off* is recommended while the daemon runs.
 
 ### Lighting
 
-- Side-strip ON/OFF has daemon ACK and `0x45` power readback, but a USB hardware test showed it can change the cooling mode and temporarily drop target RPM to zero. **Do not use the lighting switch until this coupling is fixed and retested.**
-- Brightness, custom colors, presets, and animated effects are not offered: BS2 Pro-specific frames and pattern readback have not been verified.
-- The official Windows lighting data model was analyzed for future work, but it is not treated as proof of Linux HID-frame compatibility.
+- **Strip power** (the RGB on/off pill) is confirmed by the device (`0x46` write + `0x45` readback). Before any lighting write the daemon snapshots the cooling mode and verifies it afterwards, restoring it if the firmware flipped it — lighting changes preserve your fan mode.
+- **Eight presets apply on tap** — no Send button, no confirmation. The first tap powers the strip on, then uploads the effect. Frame colors are ported from the official service conversion, so what the card previews is what the strip shows. Verified animating on real BS2 Pro hardware over USB.
+- **Preset editor**: live animated preview, editable color sequence (add / remove / reorder chips, HSV sliders plus quick swatches), per-preset speed, optional custom name shown as the card badge, and one-tap reset to the official default. Your edits persist per preset across restarts, as do the selected preset and speed.
+- The daemon coordinates rapid preset changes so a busy firmware doesn't drop updates, and a refused upload (device busy, cooling confirmed intact) never costs you AUTO.
+- Honest limits: effect uploads are **USB-only** (the daemon rejects them on Bluetooth rather than sending unverified framing), and they are ACK-confirmed but have no pattern readback — the cooler cannot be asked which effect is playing.
 
-### Resident desktop behavior
+### Resident behavior
 
-- Closing the window or pressing Escape hides it when a tray host is available.
-- The tray provides **Show Space Station** and **Quit** actions.
-- Without a tray host, close falls back to minimizing for task-switcher recovery.
-- The GUI remains independent from the daemon while hidden.
+Closing the window (or pressing Escape) hides it to the tray; the tray menu offers **Show Space Station** and **Quit**. Without a tray host, closing minimizes instead. The daemon keeps running independently while the GUI is hidden.
+
+### Optional: connect prompt
+
+`packaging/connect/` ships an event-driven udev trigger: plugging in (or connecting over Bluetooth) can pop a one-time “Launch app?” notification that starts the daemon and GUI on confirmation. Nothing polls while idle. Install it with `sudo packaging/connect/install.sh`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    GUI["GUI · Qt 6 / QML"] <-->|"newline JSON<br/>Unix socket"| DAEMON["Daemon · Rust"]
+    DAEMON --> HID["HID · USB / Bluetooth<br/>/dev/hidraw*"]
+```
+
+- **GUI** (`flydigi-bs2pro-linux`) — resident QML dashboard. It only speaks `QLocalSocket`: no shell commands, no HID access, no elevated privileges.
+- **Daemon** (`flydigi-bs2pro-linux-daemon`) — owns all hardware access behind a single serialized owner thread, so cooling and lighting writes can never interleave on the wire. It listens on `/run/user/$UID/flydigi-bs2pro-linux.sock` with owner-only permissions.
+- **No external daemon required** — the daemon is built and shipped with every package.
 
 ## Hardware verification
 
-The following behavior was observed with a real BS2 Pro:
+Observed with a real BS2 Pro (owner-tested): notebook USB supply caps at 2700 RPM; fast-charger/Bluetooth allows up to 4000 RPM; strip on/off cycles preserve AUTO with readback after each toggle; RGB presets animate visibly over USB and preserve the fan mode; full power-cycles reconnect and restore AUTO, curve, and lighting state. A reusable check lives at `tests/hardware_acceptance.py --confirm-hardware` (it changes cooler state — run it with exactly one daemon). Exact vendor curve values from the Windows app are not claimed as verified, and tachometer readings can briefly overshoot the target while settling.
 
-- Notebook USB supply reports a 2700 RPM limit.
-- Fast-charger transition reconnects over Bluetooth with a 4000 RPM limit.
-- Strong reaches 3300 RPM over Bluetooth.
-- Overclock reaches 4000 RPM over Bluetooth.
-- Full cooler power-cycle reconnects and restores AUTO, curve, and lighting state.
-- Automated acceptance matrix passed on Bluetooth: fixed Standard → AUTO Quiet → fixed Quiet → AUTO Performance → fixed Standard, with ACK/readback and eight one-second physical samples per stage.
-- The reusable hardware check is `python3 tests/hardware_acceptance.py --confirm-hardware`; it changes cooler state and must run with one daemon instance.
+## Performance & security
 
-Exact vendor curve values from the Windows application are not claimed as verified. Tachometer readings can briefly overshoot the requested target while settling.
-
-## Performance and security notes
-
-A local offscreen Release measurement of the installed GUI kept the process alive for 5 seconds with approximately **123 MiB RSS** and **0.00% process CPU** during a 5-second idle sample. This is a Qt/QML desktop baseline, not a claim about every compositor or hardware setup. The GUI remains resident while hidden; its CPU/RAM usage is not artificially throttled.
-
-The GUI uses `QLocalSocket` only, does not execute shell commands, spawn processes, write HID devices, or request elevated privileges. Socket ownership and access permissions remain the daemon's security boundary. The built-in daemon runs with minimal privileges and uses `hidraw` character devices directly; packages do not install services, modify udev rules, or broaden device permissions.
-
-## Build release artifacts
-
-The repository includes reproducible packaging entry points:
-
-```sh
-# Requires linuxdeploy, linuxdeploy-plugin-qt, and appimagetool
-packaging/build-appimage.sh 0.1.27
-
-# Requires dpkg-deb; normally run on Debian/Ubuntu or CI
-packaging/build-deb.sh 0.1.27
-```
-
-Both scripts package the GUI and the built-in daemon. No external daemon dependency.
+Locally measured on the development machine: the daemon idles at ~2 MB PSS with negligible CPU (one tick per second). The GUI is a Qt/QML desktop baseline (~100 MB PSS in a Wayland session, ~50 MB offscreen; ~0 % CPU idle). The GUI talks only to the daemon socket; the daemon is the security boundary for the device. Device access is granted through the session-scoped `uaccess` udev rule — no world-writable device nodes, no system services installed by the AppImage or installer.
 
 ## Troubleshooting
 
-### The GUI shows “NO DAEMON”
-
-Check the built-in daemon process and socket:
+**“NO DAEMON” in the GUI** — check the daemon and socket, then start it manually if needed:
 
 ```sh
 pgrep -a flydigi-bs2pro-linux-daemon
 ls -l /run/user/$UID/flydigi-bs2pro-linux.sock
-```
-
-Start the daemon manually if needed:
-
-```sh
 flydigi-bs2pro-linux-daemon
 ```
 
-For a custom socket:
+**The cooler is not found** — confirm the device enumerates and the permission rule is installed (see Install), then replug it:
 
 ```sh
-flydigi-bs2pro-linux --socket /path/to/daemon.sock
+lsusb | grep -i 37d7
+cat /etc/udev/rules.d/70-flydigi-bs2pro-linux.rules
 ```
 
-### A control appears inactive
+**The AppImage does not start** — ensure it is executable (`chmod +x`), install `libfuse2` on minimal systems, or run it extracted: `./flydigi-bs2pro-linux-*.AppImage --appimage-extract-and-run`. Presets require a USB cable connection; over Bluetooth the lighting section explains why uploads are refused.
 
-The UI waits for daemon readback. A request written to the socket is not treated as confirmation; wait for the next status response and inspect the daemon log. If the daemon reports `operation outcome unknown; cooling recovery required before another command`, do **not** repeat the timed-out mutation. A later status request attempts owner-serialized recovery; if it fails, stop using the controls and inspect the daemon log. Startup or an Auto tick that cannot confirm a connected device disables persisted Auto; reconnecting alone does not silently re-enable it. RGB power changes require a confirmed fixed-gear cooling mode and positive RPM before and after, but this still does not prove the firmware avoided a transient zero-RPM state: **do not use the lighting switch until the coupling is fixed and physically retested**.
+**A control appears inactive** — the UI waits for daemon readback; a socket write alone is never treated as confirmation. If the daemon reports *“operation outcome unknown; cooling recovery required”*, do not repeat the timed-out command: a later status request attempts owner-serialized recovery, and selecting AUTO recovers directly. If recovery fails, stop using the controls and check the daemon log.
 
-### Report a problem
+**Reporting a problem** — include the app/daemon version, distribution, desktop/compositor, exact steps, daemon logs, and whether the hardware was connected. Open an issue on the [GitHub issue tracker](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/issues).
 
-Include the GUI version, daemon version, distribution, desktop/compositor, exact steps, daemon logs, and whether the hardware was connected. Report issues at the [GitHub issue tracker](https://github.com/ddoblejotadev/flydigi-bs2pro-linux/issues).
+## Development
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build -j"$(nproc)" && ctest --test-dir build --output-on-failure
+cargo test --manifest-path daemon/Cargo.toml --locked
+```
+
+Release artifacts (AppImage, `.deb`, installer, `SHA256SUMS`) are built by the `Release artifacts` workflow when a `v<version>` tag is pushed, or manually via *workflow_dispatch* with a version.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
 
 ## Credits
 

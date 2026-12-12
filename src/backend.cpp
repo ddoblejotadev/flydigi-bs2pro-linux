@@ -25,6 +25,114 @@ QString resolveSocket()
         + QStringLiteral("/flydigi-bs2pro-linux.sock");
 }
 
+/// Official per-effect default colors recovered from the service mapper
+/// (GetDefaultRgbConfig / InitializeAllEffectConfigs); six LEDs.
+const QMap<QString, QVariantList> &officialPresetColorDefaults()
+{
+    static const QMap<QString, QVariantList> defaults{
+        {QStringLiteral("StaticSingle"), {QStringLiteral("#0074FF")}},
+        {QStringLiteral("Breathing"), {QStringLiteral("#FFFFFF")}},
+        {QStringLiteral("Wave"), {QStringLiteral("#0074FF")}},
+        {QStringLiteral("Rainbow"), {QStringLiteral("#FF0000")}},
+        {QStringLiteral("Flash"), {QStringLiteral("#FFFFFF")}},
+        {QStringLiteral("Streaming"), {QStringLiteral("#FF0000")}},
+        {QStringLiteral("StaticMulti"),
+         {QStringLiteral("#FF0000"), QStringLiteral("#00FF00"), QStringLiteral("#0000FF")}},
+        {QStringLiteral("Rotation"),
+         {QStringLiteral("#FF0000"), QStringLiteral("#00FF00"), QStringLiteral("#0000FF")}},
+    };
+    return defaults;
+}
+
+QString presetColorsPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+        + QStringLiteral("/preset-colors.json");
+}
+
+QString guiStatePath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+        + QStringLiteral("/gui-state.json");
+}
+
+bool isKnownPresetEffect(const QString &effect)
+{
+    static const QSet<QString> known{
+        QStringLiteral("StaticSingle"), QStringLiteral("Breathing"), QStringLiteral("Wave"),
+        QStringLiteral("Rainbow"), QStringLiteral("Flash"), QStringLiteral("Streaming"),
+        QStringLiteral("StaticMulti"), QStringLiteral("Rotation")};
+    return known.contains(effect);
+}
+
+QList<QColor> parseHexColors(const QVariantList &colors)
+{
+    QList<QColor> parsed;
+    for (const QVariant &entry : colors) {
+        const QColor color(entry.toString());
+        parsed.append(color.isValid() ? color : QColor(0, 0, 0));
+    }
+    return parsed;
+}
+
+/// Service ConvertFrameColor port for one LED at one animation slot.
+QColor presetFrameColor(const QString &effect, const QList<QColor> &colors, int led, int slot)
+{
+    static const QColor rainbowTable[7] = {
+        {255, 0, 0}, {255, 127, 0}, {255, 255, 0}, {0, 255, 0},
+        {0, 0, 255}, {75, 0, 130}, {148, 0, 211}};
+    static const QColor streamerTable[6] = {
+        {0, 0, 255}, {0, 127, 127}, {0, 255, 0}, {127, 127, 0}, {255, 0, 0}, {127, 0, 127}};
+    const QColor black(0, 0, 0);
+    const QColor first = colors.isEmpty() ? black : colors.first();
+    if (effect == QLatin1String("StaticSingle")) {
+        return first;
+    }
+    if (effect == QLatin1String("Breathing")) {
+        if (colors.isEmpty() || slot > colors.size() * 2 || slot % 2 == 0)
+            return black;
+        return colors.at((slot / 2) % colors.size());
+    }
+    if (effect == QLatin1String("Wave")) {
+        const int loopEndPlus1 = 6;
+        if (slot >= loopEndPlus1)
+            return black;
+        const int idx = (slot + led) % loopEndPlus1;
+        const int half = qMax(1, loopEndPlus1 / 2);
+        const double factor = idx < half ? double(idx) / half
+                                         : double(loopEndPlus1 - idx) / half;
+        return QColor(qMin(255, int(first.red() * factor)),
+                      qMin(255, int(first.green() * factor)),
+                      qMin(255, int(first.blue() * factor)));
+    }
+    if (effect == QLatin1String("Rainbow")) {
+        return slot < 7 ? rainbowTable[(slot + led) % 7] : black;
+    }
+    if (effect == QLatin1String("Flash")) {
+        return slot % 2 == 0 ? first : black;
+    }
+    if (effect == QLatin1String("Streaming")) {
+        return slot < 6 ? streamerTable[(slot + led) % 6] : black;
+    }
+    if (effect == QLatin1String("StaticMulti")) {
+        if (slot != 0 || colors.isEmpty())
+            return black;
+        const int count = qMin(3, int(colors.size()));
+        const int i = led % 3;
+        return i < count ? colors.at(i) : black;
+    }
+    if (effect == QLatin1String("Rotation")) {
+        if (led >= 6)
+            return black;
+        for (int i = 0; i < colors.size(); ++i) {
+            if ((6 + i - led) % 6 == slot)
+                return colors.at(i);
+        }
+        return black;
+    }
+    return black;
+}
+
 /// The rows worth showing on a dashboard: the package, the disk, the card.
 /// Per-core values are noise at a glance and the cooler's own numbers already
 /// come with the status.
@@ -100,6 +208,48 @@ QString rowKey(const QJsonObject &sensor)
 Backend::Backend(QObject *parent)
     : QObject(parent)
 {
+    {
+        QFile file(presetColorsPath());
+        if (file.open(QIODevice::ReadOnly)) {
+            const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+            for (auto it = root.begin(); it != root.end(); ++it) {
+                QVariantMap entry;
+                if (it.value().isArray()) {
+                    QVariantList colors;
+                    for (const QJsonValue &color : it.value().toArray())
+                        colors.append(color.toString());
+                    entry.insert(QStringLiteral("colors"), colors);
+                } else if (it.value().isObject()) {
+                    const QJsonObject object = it.value().toObject();
+                    QVariantList colors;
+                    for (const QJsonValue &color : object.value(QStringLiteral("colors")).toArray())
+                        colors.append(color.toString());
+                    entry.insert(QStringLiteral("colors"), colors);
+                    entry.insert(QStringLiteral("name"),
+                                 object.value(QStringLiteral("name")).toString());
+                    entry.insert(QStringLiteral("speed"),
+                                 object.value(QStringLiteral("speed")).toInt(95));
+                }
+                if (!entry.value(QStringLiteral("colors")).toList().isEmpty())
+                    m_presetColorOverrides.insert(it.key(), entry);
+            }
+        }
+    }
+    {
+        QFile file(guiStatePath());
+        if (file.open(QIODevice::ReadOnly)) {
+            const QJsonObject state = QJsonDocument::fromJson(file.readAll()).object();
+            const QString mode = state.value(QStringLiteral("lightMode")).toString();
+            if (mode == QLatin1String("static") || mode == QLatin1String("effect"))
+                m_lightMode = mode;
+            const int speed = state.value(QStringLiteral("speed")).toInt();
+            if (speed >= 1 && speed <= 100)
+                m_rgbEffectSpeed = speed;
+            const QString effect = state.value(QStringLiteral("presetEffect")).toString();
+            if (isKnownPresetEffect(effect))
+                m_presetEffect = effect;
+        }
+    }
     m_reconnect.setInterval(1000);
     m_reconnect.setSingleShot(false);
     connect(&m_reconnect, &QTimer::timeout, this, &Backend::tryConnect);
@@ -131,10 +281,12 @@ Backend::Backend(QObject *parent)
 
     connect(&m_command, &QLocalSocket::disconnected, this, [this] {
         m_connected = false;
+        m_experimentalRgbEffects = false;
         emit changed();
     });
     connect(&m_stream, &QLocalSocket::disconnected, this, [this] {
         m_connected = false;
+        m_experimentalRgbEffects = false;
         emit changed();
     });
 
@@ -147,10 +299,12 @@ Backend::Backend(QObject *parent)
 
     connect(&m_command, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
         m_connected = false;
+        m_experimentalRgbEffects = false;
         emit changed();
     });
     connect(&m_stream, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
         m_connected = false;
+        m_experimentalRgbEffects = false;
         emit changed();
     });
 }
@@ -326,6 +480,179 @@ void Backend::setLightEffect(int effect)
     pushLighting();
 }
 
+QVariantList Backend::presetColorList(const QString &effect) const
+{
+    const auto it = m_presetColorOverrides.find(effect);
+    if (it != m_presetColorOverrides.end())
+        return it.value().toMap().value(QStringLiteral("colors")).toList();
+    const auto defaults = officialPresetColorDefaults().find(effect);
+    return defaults != officialPresetColorDefaults().end()
+        ? defaults.value()
+        : QVariantList{QStringLiteral("#FFFFFF")};
+}
+
+bool Backend::hasPresetColorOverride(const QString &effect) const
+{
+    return m_presetColorOverrides.contains(effect);
+}
+
+QString Backend::presetCustomName(const QString &effect) const
+{
+    const auto it = m_presetColorOverrides.find(effect);
+    return it == m_presetColorOverrides.end()
+        ? QString()
+        : it.value().toMap().value(QStringLiteral("name")).toString();
+}
+
+int Backend::presetSpeedFor(const QString &effect) const
+{
+    const auto it = m_presetColorOverrides.find(effect);
+    if (it == m_presetColorOverrides.end())
+        return m_rgbEffectSpeed;
+    const int stored = it.value().toMap().value(QStringLiteral("speed")).toInt();
+    return qBound(1, stored == 0 ? 95 : stored, 100);
+}
+
+namespace {
+void savePresetColorOverrides(const QVariantMap &overrides)
+{
+    QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
+    QJsonObject root;
+    for (auto it = overrides.begin(); it != overrides.end(); ++it) {
+        const QVariantMap entry = it.value().toMap();
+        QJsonArray array;
+        for (const QVariant &color : entry.value(QStringLiteral("colors")).toList())
+            array.append(color.toString());
+        root[it.key()] = QJsonObject{{QStringLiteral("colors"), array},
+                                     {QStringLiteral("name"), entry.value(QStringLiteral("name")).toString()},
+                                     {QStringLiteral("speed"),
+                                      entry.value(QStringLiteral("speed")).toInt() == 0
+                                          ? 95
+                                          : entry.value(QStringLiteral("speed")).toInt()}};
+    }
+    QFile file(presetColorsPath());
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        file.write(QJsonDocument(root).toJson());
+}
+} // namespace
+
+void Backend::setPresetColors(const QString &effect, const QVariantList &colors,
+                              const QString &name, int speedPct)
+{
+    QVariantList normalized;
+    for (const QVariant &entry : colors) {
+        const QColor color(entry.toString());
+        if (color.isValid())
+            normalized.append(color.name(QColor::HexRgb).toUpper());
+        if (normalized.size() >= 6)
+            break;
+    }
+    if (normalized.isEmpty()) {
+        resetPresetColors(effect);
+        return;
+    }
+    QVariantMap entry;
+    entry.insert(QStringLiteral("colors"), normalized);
+    entry.insert(QStringLiteral("name"), name.trimmed());
+    entry.insert(QStringLiteral("speed"), qBound(1, speedPct, 100));
+    m_presetColorOverrides.insert(effect, entry);
+    savePresetColorOverrides(m_presetColorOverrides);
+    ++m_presetOverridesVersion;
+    emit changed();
+}
+
+void Backend::resetPresetColors(const QString &effect)
+{
+    if (m_presetColorOverrides.remove(effect) == 0)
+        return;
+    savePresetColorOverrides(m_presetColorOverrides);
+    ++m_presetOverridesVersion;
+    emit changed();
+}
+
+QVariantList Backend::presetPreviewFrame(const QString &effect, const QVariantList &colors,
+                                         int slot) const
+{
+    const QList<QColor> parsed = parseHexColors(colors);
+    QVariantList frame;
+    for (int led = 0; led < 6; ++led)
+        frame.append(presetFrameColor(effect, parsed, led, slot)
+                         .name(QColor::HexRgb)
+                         .toUpper());
+    return frame;
+}
+
+void Backend::setRgbEffectSpeed(int percent)
+{
+    const int clamped = qBound(1, percent, 100);
+    if (clamped == m_rgbEffectSpeed)
+        return;
+    m_rgbEffectSpeed = clamped;
+    saveGuiState();
+    emit changed();
+}
+
+void Backend::setPresetEffect(const QString &effect)
+{
+    if (!isKnownPresetEffect(effect) || effect == m_presetEffect)
+        return;
+    m_presetEffect = effect;
+    saveGuiState();
+    emit changed();
+}
+
+void Backend::saveGuiState() const
+{
+    QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
+    const QJsonObject state{{QStringLiteral("lightMode"), m_lightMode},
+                            {QStringLiteral("speed"), m_rgbEffectSpeed},
+                            {QStringLiteral("presetEffect"), m_presetEffect}};
+    QFile file(guiStatePath());
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        file.write(QJsonDocument(state).toJson());
+}
+
+bool Backend::sendExperimentalRgbEffect(const QString &effect)
+{
+    static const QSet<QString> effects{
+        QStringLiteral("StaticSingle"), QStringLiteral("Breathing"), QStringLiteral("Wave"),
+        QStringLiteral("Rainbow"), QStringLiteral("Flash"), QStringLiteral("Streaming"),
+        QStringLiteral("StaticMulti"), QStringLiteral("Rotation")};
+    if (!m_connected || !m_experimentalRgbEffects || !effects.contains(effect)
+        || m_command.state() != QLocalSocket::ConnectedState)
+        return false;
+    // The slider is a percent (100 = fastest). Firmware LoopTime acts as
+    // frame delay (official defaults sit at proto speed 30-50), so map
+    // percent inversely to the proto speed the daemon converts /10. A
+    // saved per-preset speed wins over the global slider.
+    const int protoSpeed = (101 - presetSpeedFor(effect)) * 10;
+    m_lightMode = QStringLiteral("effect");
+    saveGuiState();
+    QJsonObject lighting{
+        {QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("effect")}}},
+        {QStringLiteral("effect"), effect},
+        {QStringLiteral("speed"), protoSpeed}};
+    const auto overrideIt = m_presetColorOverrides.find(effect);
+    if (overrideIt != m_presetColorOverrides.end()) {
+        QJsonArray colors;
+        for (const QVariant &entry :
+             overrideIt.value().toMap().value(QStringLiteral("colors")).toList()) {
+            const QColor color(entry.toString());
+            if (!color.isValid())
+                continue;
+            colors.append(QJsonObject{{QStringLiteral("r"), color.red()},
+                                      {QStringLiteral("g"), color.green()},
+                                      {QStringLiteral("b"), color.blue()}});
+        }
+        if (!colors.isEmpty())
+            lighting.insert(QStringLiteral("colors"), colors);
+    }
+    send(QJsonObject{{QStringLiteral("request"), QStringLiteral("set_lighting")},
+        {QStringLiteral("lighting"), lighting},
+        {QStringLiteral("experimental"), true}});
+    return true;
+}
+
 void Backend::setLightBrightness(int percent)
 {
     const int clamped = qBound(0, percent, 100);
@@ -357,6 +684,7 @@ void Backend::setLightIndicators(bool on)
 
 void Backend::pushLighting()
 {
+    saveGuiState();
     emit changed();
     m_lightTimer.start();
 }
@@ -442,13 +770,28 @@ void Backend::dispatch(const QByteArray &line)
         // snapshots and gear metadata so the visual state never waits for the
         // next user click.
         refreshAll();
-    } else if (reply == QLatin1String("error"))
-        fail(object.value(QStringLiteral("message")).toString());
+    } else if (reply == QLatin1String("error")) {
+        const QString message = object.value(QStringLiteral("message")).toString();
+        // An RGB upload refused with cooling confirmed intact is a
+        // transient device-busy refusal, not a problem: the fan mode is
+        // untouched and the next tap applies. Keep the red banner for
+        // real errors only.
+        if (message.contains(QStringLiteral("cooling mode confirmed unchanged"))) {
+            qInfo().noquote() << "RGB upload deferred:" << message;
+            emit changed();
+        } else
+            fail(message);
+    }
 }
 
 void Backend::applyStatus(const QJsonObject &status)
 {
+    // A fresh status supersedes any earlier transient problem; errors
+    // that persist re-report on their own reply path.
+    m_problem.clear();
     m_connected = status.value(QStringLiteral("connected")).toBool(false);
+    m_experimentalRgbEffects = m_connected
+        && status.value(QStringLiteral("experimental_rgb_effects")).toBool(false);
     m_model = status.value(QStringLiteral("model")).toString();
     m_currentRpm = status.value(QStringLiteral("current_rpm")).toInt(0);
     m_targetRpm = status.value(QStringLiteral("target_rpm")).toInt(0);
@@ -456,6 +799,9 @@ void Backend::applyStatus(const QJsonObject &status)
     m_manualRpm = status.value(QStringLiteral("manual_rpm")).toInt(0);
     m_supply = status.value(QStringLiteral("supply")).toString();
     m_transport = status.value(QStringLiteral("transport")).toString();
+    const QJsonValue standby = status.value(QStringLiteral("standby"));
+    if (standby.isString() && !standby.toString().isEmpty())
+        m_standby = standby.toString();
 
     const QJsonValue ceiling = status.value(QStringLiteral("supply_max_rpm"));
     m_supplyMaxRpm = ceiling.isDouble() ? ceiling.toInt() : 4000;
@@ -493,6 +839,15 @@ void Backend::applyStatus(const QJsonObject &status)
             const QJsonValue indicators = lighting.value(QStringLiteral("indicators"));
             if (indicators.isBool())
                 m_lightIndicators = indicators.toBool();
+        }
+        // Daemon-reported strip power (startup query cache) keeps the
+        // toggle truthful across restarts when no lighting config came.
+        const QJsonValue stripOn = status.value(QStringLiteral("strip_on"));
+        if (stripOn.isBool()) {
+            if (stripOn.toBool() && m_lightMode == QLatin1String("off"))
+                m_lightMode = QStringLiteral("static");
+            else if (!stripOn.toBool() && m_lightMode == QLatin1String("static"))
+                m_lightMode = QStringLiteral("off");
         }
     }
 

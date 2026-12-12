@@ -7,6 +7,7 @@
 //! valid RPM/gear/supply data.
 
 use crate::command::Report;
+use crate::rgb_presets::{self, Preset};
 use crate::device::{self, Device, Transport};
 use crate::protocol::{self, Gear, Mode, Supply};
 use serde::Serialize;
@@ -19,7 +20,13 @@ use std::time::{Duration, Instant};
 /// Maximum wait for an unsolicited status report on the preferred endpoint.
 pub const STATUS_TIMEOUT: Duration = Duration::from_millis(250);
 
-#[derive(Debug, Serialize, PartialEq)]
+/// ACK wait for RGB effect uploads. A healthy device ACKs in a few
+/// milliseconds, but one finishing a just-committed effect can take
+/// longer to ACK the next session's first reports; timing out there
+/// would poison the Owner for a merely busy firmware.
+const RGB_ACK_TIMEOUT: Duration = Duration::from_millis(1200);
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct StatusResponse {
     pub reply: &'static str,
     pub model: &'static str,
@@ -28,6 +35,9 @@ pub struct StatusResponse {
     pub target_rpm: Option<u16>,
     pub smart_mode: Option<bool>,
     pub fixed_gear: bool,
+    pub gear_index: Option<u8>,
+    pub standby: Option<&'static str>,
+    pub asleep: Option<bool>,
     pub manual: Option<bool>,
     pub manual_rpm: Option<u16>,
     pub supply: Option<&'static str>,
@@ -49,6 +59,9 @@ impl StatusResponse {
             target_rpm: None,
             smart_mode: Some(false),
             fixed_gear: false,
+            gear_index: None,
+            standby: None,
+            asleep: None,
             manual: Some(false),
             manual_rpm: None,
             supply: None,
@@ -76,6 +89,14 @@ impl StatusResponse {
             target_rpm: Some(status.target_rpm),
             smart_mode: Some(status.mode == Mode::Realtime),
             fixed_gear: status.mode == Mode::Gear,
+            gear_index: status.gear.index(),
+            standby: Some(match status.standby {
+                crate::protocol::Standby::Off => "off",
+                crate::protocol::Standby::Instant => "instant",
+                crate::protocol::Standby::Delayed => "delayed",
+                crate::protocol::Standby::Unknown(_) => "unknown",
+            }),
+            asleep: Some(status.asleep),
             manual: Some(false),
             manual_rpm: None,
             supply: match status.supply {
@@ -113,13 +134,24 @@ impl Session {
 
     /// Wake the device by sending SetStandby(Off) if it appears asleep.
     /// Requires a writable handle; caller must open with writable=true.
-    pub fn wake(&mut self) -> io::Result<()> {
-        // Send SetStandby(Off) = 0x0D with value 0
-        let report = match self.device.transport() {
-            Transport::Bluetooth => vec![0x02, 0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
-            Transport::Usb => vec![0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
-        };
-        // Pad to report length
+    pub fn wake(&mut self) -> io::Result<StatusResponse> {
+        // Always send the 0x0D write: it is the keepalive that stops the
+        // device USB-suspending between polls. The payload echoes the
+        // standby mode the device itself just reported, so keepalive
+        // never clobbers a user-configured Delayed/Instant back to Off;
+        // only a device that did not answer at all gets the Off wake.
+        let before = self.status();
+        let mode = standby_mode_byte(before.standby);
+        let report = crate::command::encode_set_standby(self.device.transport(), mode)
+            .map(|reports| reports.into_iter().next().map(|r| r.bytes))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                match self.device.transport() {
+                    Transport::Bluetooth => vec![0x02, 0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
+                    Transport::Usb => vec![0x5a, 0xa5, 0x0d, 0x03, 0x00, 0x10],
+                }
+            });
         let mut padded = report;
         padded.resize(
             if self.device.transport() == Transport::Bluetooth { 25 } else { 31 },
@@ -127,9 +159,13 @@ impl Session {
         );
         self.input.write_all(&padded)?;
         self.input.flush()?;
-        // Give firmware time to process
-        std::thread::sleep(Duration::from_millis(50));
-        Ok(())
+        // A just-woken device needs a moment to process the wake write;
+        // an already-awake device (it just answered the status read
+        // above) answers the next command immediately.
+        if !before.connected {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(before)
     }
 
     pub fn status(&mut self) -> StatusResponse {
@@ -161,11 +197,35 @@ impl Session {
 
     /// Send reports and require a positive ACK for each command.
     pub fn execute_reports(&mut self, reports: &[Report]) -> io::Result<()> {
+        self.execute_reports_with_ack_timeout(reports, STATUS_TIMEOUT)
+    }
+
+    pub fn execute_reports_with_ack_timeout(
+        &mut self,
+        reports: &[Report],
+        ack_timeout: Duration,
+    ) -> io::Result<()> {
         for report in reports {
             self.input.write_all(&report.bytes)?;
             self.input.flush()?;
             thread::sleep(Duration::from_millis(5));
-            wait_for_ack(&mut self.input, self.device.transport(), report.command(self.device.transport()))?;
+            wait_for_ack_timeout(
+                &mut self.input,
+                self.device.transport(),
+                report.command(self.device.transport()),
+                ack_timeout,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Experimental USB effect reports place the command after a leading report slot.
+    fn execute_rgb_usb_reports(&mut self, reports: &[Report]) -> io::Result<()> {
+        for report in reports {
+            self.input.write_all(&report.bytes)?;
+            self.input.flush()?;
+            thread::sleep(Duration::from_millis(5));
+            wait_for_ack_timeout(&mut self.input, Transport::Usb, report.bytes[3], RGB_ACK_TIMEOUT)?;
         }
         Ok(())
     }
@@ -195,10 +255,20 @@ fn ack_is_positive(command: u8, payload: &[u8]) -> bool {
     payload == [1] || (command == 0x23 && payload == [3])
 }
 
+#[cfg(test)]
 fn wait_for_ack(input: &mut impl Read, transport: Transport, command: u8) -> io::Result<()> {
+    wait_for_ack_timeout(input, transport, command, STATUS_TIMEOUT)
+}
+
+fn wait_for_ack_timeout(
+    input: &mut impl Read,
+    transport: Transport,
+    command: u8,
+    timeout: Duration,
+) -> io::Result<()> {
     let started = Instant::now();
     let mut report = [0u8; 33];
-    while started.elapsed() < STATUS_TIMEOUT {
+    while started.elapsed() < timeout {
         match input.read(&mut report) {
             Ok(length) => {
                 if let Ok(frame) = protocol::parse_frame(&report[..length], transport) {
@@ -217,7 +287,7 @@ fn wait_for_ack(input: &mut impl Read, transport: Transport, command: u8) -> io:
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
             Err(error) => return Err(error),
         }
-        thread::sleep(Duration::from_millis(5).min(STATUS_TIMEOUT.saturating_sub(started.elapsed())));
+        thread::sleep(Duration::from_millis(5).min(timeout.saturating_sub(started.elapsed())));
     }
     Err(io::Error::new(io::ErrorKind::TimedOut, "missing HID ACK"))
 }
@@ -267,12 +337,153 @@ fn snapshot_from_discovery(devices: io::Result<Vec<Device>>) -> StatusResponse {
 /// Wake the device and read a status snapshot.
 /// Discovers, opens writable, sends SetStandby(Off), waits 50ms, then reads status.
 /// Returns disconnected status on any discovery/open/wake/read failure.
+fn require_bs2pro_model(model: &str) -> Result<(), String> {
+    if model == "BS2 Pro" { Ok(()) } else { Err("experimental RGB effects support only BS2 Pro".into()) }
+}
+
+/// Outcome of an RGB mutation attempt. `NotSent` is raised only before the
+/// first lighting write, so the Owner can reject the request without
+/// disturbing cooling state or Host Auto. Anything at or after the first
+/// write is `Failed` and follows the uncertain-outcome path.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RgbError {
+    NotSent(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for RgbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RgbError::NotSent(message) | RgbError::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<RgbError> for crate::operations::ExecuteError {
+    fn from(error: RgbError) -> Self {
+        match error {
+            RgbError::NotSent(message) => crate::operations::ExecuteError::NotSent(message),
+            RgbError::Failed(message) => crate::operations::ExecuteError::Failed(message),
+        }
+    }
+}
+
+/// Observable cooling mode that a lighting command must leave untouched.
+/// Smart carries no target: the firmware curve chooses it. A fixed gear is
+/// identified by its stored gear slot and target RPM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoolingBaseline {
+    Smart,
+    FixedGear {
+        gear_index: Option<u8>,
+        target_rpm: u16,
+    },
+}
+
+fn cooling_baseline(status: &StatusResponse) -> Option<CoolingBaseline> {
+    if !status.connected || status.current_rpm.unwrap_or(0) == 0 {
+        return None;
+    }
+    if status.smart_mode == Some(true) {
+        // Smart carries no daemon target: the firmware curve chooses it,
+        // and the reported target can be zero before the first tick Set.
+        return Some(CoolingBaseline::Smart);
+    }
+    if status.fixed_gear
+        && status.smart_mode == Some(false)
+        && status.target_rpm.unwrap_or(0) > 0
+    {
+        return Some(CoolingBaseline::FixedGear {
+            gear_index: status.gear_index,
+            target_rpm: status.target_rpm.unwrap_or(0),
+        });
+    }
+    None
+}
+
+fn baseline_matches(baseline: CoolingBaseline, status: &StatusResponse) -> bool {
+    match baseline {
+        CoolingBaseline::Smart => status.connected && status.smart_mode == Some(true),
+        CoolingBaseline::FixedGear {
+            gear_index,
+            target_rpm,
+        } => {
+            status.connected
+                && status.fixed_gear
+                && status.smart_mode == Some(false)
+                && status.target_rpm == Some(target_rpm)
+                && gear_index.is_none_or(|gear| status.gear_index == Some(gear))
+        }
+    }
+}
+
+fn restore_cooling(
+    session: &mut Session,
+    baseline: CoolingBaseline,
+    supply_limit: u16,
+) -> Result<StatusResponse, String> {
+    let transport = session.device.transport();
+    match baseline {
+        CoolingBaseline::Smart => finish_command_with(
+            session,
+            &crate::command::encode_set_automatic(transport),
+            |status| status.smart_mode == Some(true),
+        ),
+        CoolingBaseline::FixedGear {
+            gear_index,
+            target_rpm,
+        } => {
+            let gear = match gear_index {
+                Some(0) => crate::command::Gear::Quiet,
+                Some(2) => crate::command::Gear::Strong,
+                Some(3) => crate::command::Gear::Overclock,
+                _ => crate::command::Gear::Standard,
+            };
+            let reports =
+                crate::command::encode_set_gear(transport, gear, target_rpm, supply_limit)
+                    .map_err(|error| error.to_string())?;
+            finish_command_with(session, &reports, |status| {
+                baseline_matches(baseline, status)
+            })
+        }
+    }
+}
+
+/// The strip/effect write must not change the observable cooling mode. If
+/// the firmware flipped it, restore the baseline once on this session and
+/// verify; a mode that cannot be restored is a failed mutation. This
+/// proves the mode afterwards, never the absence of a transient RPM dip
+/// during the lighting write itself.
+fn preserve_cooling(
+    session: &mut Session,
+    baseline: CoolingBaseline,
+    after: StatusResponse,
+) -> Result<StatusResponse, String> {
+    if baseline_matches(baseline, &after) {
+        return Ok(after);
+    }
+    let supply_limit = after.supply_max_rpm.unwrap_or(4000);
+    let restored = restore_cooling(session, baseline, supply_limit)?;
+    if baseline_matches(baseline, &restored) {
+        Ok(restored)
+    } else {
+        Err("cooling mode changed by RGB command and could not be restored".into())
+    }
+}
+
 fn prepare_command_session() -> Result<(Session, StatusResponse), String> {
     let devices = device::discover().map_err(|error| error.to_string())?;
     let device = devices.first().cloned().ok_or_else(|| "no device yet".to_string())?;
     let mut session = Session::open_writable(device).map_err(|error| error.to_string())?;
-    session.wake().map_err(|error| error.to_string())?;
-    let before = session.status();
+    let wake_status = session.wake().map_err(|error| error.to_string())?;
+    // Wake already read the status to echo the standby mode; reuse it as
+    // the pre-command snapshot when the device was already awake instead
+    // of paying a second bounded wait for the same report.
+    let before = if wake_status.connected {
+        wake_status
+    } else {
+        session.status()
+    };
     if !before.connected {
         return Err("device did not return status after wake".to_string());
     }
@@ -304,6 +515,16 @@ fn finish_command(session: &mut Session, reports: &[Report]) -> Result<StatusRes
     finish_command_with(session, reports, |status| status.connected)
 }
 
+/// Map a reported standby mode back to its 0x0D payload byte; unknown or
+/// unreported modes wake as Off.
+fn standby_mode_byte(standby: Option<&str>) -> u8 {
+    match standby {
+        Some("instant") => 1,
+        Some("delayed") => 2,
+        _ => 0,
+    }
+}
+
 pub fn execute_set_gear(gear: crate::command::Gear, rpm: u16) -> Result<StatusResponse, String> {
     let (mut session, before) = prepare_command_session()?;
     let limit = before.supply_max_rpm.ok_or_else(|| "supply is undecided".to_string())?;
@@ -314,17 +535,165 @@ pub fn execute_set_gear(gear: crate::command::Gear, rpm: u16) -> Result<StatusRe
     })
 }
 
-pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, String> {
-    let (mut session, _) = prepare_command_session()?;
-    let reports = crate::command::encode_set_rgb_power(session.device.transport(), enabled);
-    let status = finish_command(&mut session, &reports)?;
-    let strip_on = session.query_rgb_power()?;
-    if strip_on != enabled {
-        return Err("RGB command ACKed but strip power readback mismatched".to_string());
+struct RgbEffectPlans {
+    usb: Vec<Report>,
+}
+
+impl RgbEffectPlans {
+    fn for_transport(&self, transport: Transport) -> Result<&[Report], String> {
+        match transport {
+            Transport::Usb => Ok(&self.usb),
+            Transport::Bluetooth => Err("experimental RGB effect upload requires USB; Bluetooth framing is unverified".into()),
+        }
     }
-    let mut confirmed = status;
+}
+
+fn make_rgb_effect_plans(preset: &Preset) -> Result<RgbEffectPlans, String> {
+    if preset.led_count != 6 {
+        return Err("experimental RGB effect must use exactly six LEDs".into());
+    }
+    let buffer = rgb_presets::encode(preset);
+    if buffer.len() != 186 {
+        return Err("experimental RGB effect codec did not produce 186 bytes".into());
+    }
+    let usb = crate::command::plan_rgb_effect(Transport::Usb, &buffer)
+        .map_err(|error| error.to_string())?;
+    Ok(RgbEffectPlans { usb })
+}
+
+fn execute_rgb_effect_with_plans<F>(
+    preset: Preset,
+    execute: F,
+) -> Result<StatusResponse, RgbError>
+where
+    F: FnOnce(RgbEffectPlans) -> Result<StatusResponse, RgbError>,
+{
+    // Validation and the USB plan are pure and complete before discovery;
+    // Bluetooth is rejected before opening or waking a device. Plan
+    // failures happen before any write, so they are NotSent.
+    let plans = make_rgb_effect_plans(&preset).map_err(RgbError::NotSent)?;
+    execute(plans)
+}
+
+/// Experimental Windows-renderer upload. ACKs and cooling snapshots do not
+/// establish endpoint equivalence, effect readback, or transient safety.
+pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError> {
+    execute_rgb_effect_with_plans(preset, |plans| {
+        let devices = device::discover().map_err(|error| RgbError::NotSent(error.to_string()))?;
+        let device = devices
+            .first()
+            .cloned()
+            .ok_or_else(|| RgbError::NotSent("no device yet".into()))?;
+        // Reject unsupported models before obtaining a writable endpoint.
+        require_bs2pro_model(device.model()).map_err(RgbError::NotSent)?;
+        let reports = plans.for_transport(device.transport()).map_err(RgbError::NotSent)?;
+        let mut session =
+            Session::open_writable(device).map_err(|error| RgbError::NotSent(error.to_string()))?;
+        let wake_status = session
+            .wake()
+            .map_err(|error| RgbError::NotSent(error.to_string()))?;
+        // Reuse wake's own status read as the cooling baseline when the
+        // device was already awake; only a just-woken device needs a
+        // fresh post-wake snapshot. A lighting write can leave the
+        // firmware reporting a transient RPM dip for a few hundred
+        // milliseconds, so a missing baseline is retried with fresh
+        // reads (never writes) before refusing the mutation.
+        let mut before = if wake_status.connected {
+            wake_status
+        } else {
+            session.status()
+        };
+        let mut attempts = 0;
+        while cooling_baseline(&before).is_none() && attempts < 4 {
+            attempts += 1;
+            std::thread::sleep(Duration::from_millis(120));
+            before = session.status();
+        }
+        let baseline = cooling_baseline(&before).ok_or_else(|| {
+            RgbError::NotSent("cooling state must be confirmed before RGB mutation".into())
+        })?;
+        // Power the strip on first: an uploaded effect is only observable
+        // while the strip is powered, and the official app drives strip
+        // power separately from the effect config. The cooling baseline
+        // check afterwards restores the mode if this write flips it.
+        let power = crate::command::encode_set_rgb_power(session.device.transport(), true);
+        // Every report requires a positive ACK. Any failure returns without replay.
+        let mut upload = session.execute_reports_with_ack_timeout(&power, RGB_ACK_TIMEOUT);
+        if upload.is_err() {
+            // Power-on is idempotent: when the firmware is busy (just
+            // after a gear commit or a previous upload) its ACK can
+            // outlast the timeout even though the write landed. One
+            // retry after a short pause usually lands; cooling is
+            // still verified against the baseline below either way.
+            std::thread::sleep(Duration::from_millis(300));
+            upload = session.execute_reports_with_ack_timeout(&power, RGB_ACK_TIMEOUT);
+        }
+        if upload.is_ok() {
+            upload = session.execute_rgb_usb_reports(reports);
+        }
+        if let Err(error) = upload {
+            // A lost ACK (e.g. firmware still busy committing the previous
+            // upload during rapid preset changes) only endangers cooling
+            // if the mode actually flipped. Verify against the baseline —
+            // restoring it if needed: cooling confirmed unchanged means
+            // the lighting outcome is uncertain but Host Auto and the
+            // Owner gate stay intact; only an unconfirmed cooling state
+            // is a hard failure that poisons the Owner.
+            let after = session.status();
+            return match preserve_cooling(&mut session, baseline, after) {
+                Ok(_) => Err(RgbError::NotSent(format!(
+                    "RGB upload failed ({error}) but cooling mode confirmed unchanged"
+                ))),
+                Err(_) => Err(RgbError::Failed(error.to_string())),
+            };
+        }
+        let after = session.status();
+        preserve_cooling(&mut session, baseline, after).map_err(RgbError::Failed)
+    })
+}
+
+pub fn execute_set_rgb_power(enabled: bool) -> Result<StatusResponse, RgbError> {
+    let (mut session, before) =
+        prepare_command_session().map_err(RgbError::NotSent)?;
+    let baseline = cooling_baseline(&before).ok_or_else(|| {
+        RgbError::NotSent("cooling state must be confirmed before RGB mutation".into())
+    })?;
+    let reports = crate::command::encode_set_rgb_power(session.device.transport(), enabled);
+    let status = finish_command(&mut session, &reports).map_err(RgbError::Failed)?;
+    // Cooling safety first: put the pre-command mode back if 0x46 flipped
+    // it, then confirm the strip flag itself.
+    let mut confirmed =
+        preserve_cooling(&mut session, baseline, status).map_err(RgbError::Failed)?;
+    let strip_on = session.query_rgb_power().map_err(RgbError::Failed)?;
+    if strip_on != enabled {
+        return Err(RgbError::Failed(
+            "RGB command ACKed but strip power readback mismatched".into(),
+        ));
+    }
     confirmed.strip_on = Some(strip_on);
     Ok(confirmed)
+}
+
+/// Query the strip power flag on a fresh writable session (used once at
+/// daemon startup to seed the reported strip state).
+pub fn query_strip_power() -> Option<bool> {
+    let devices = device::discover().ok()?;
+    let device = devices.first()?.clone();
+    let mut session = Session::open_writable(device).ok()?;
+    let _ = session.wake().ok()?;
+    session.query_rgb_power().ok()
+}
+
+pub fn execute_set_standby(mode: u8) -> Result<StatusResponse, String> {
+    let (mut session, _) = prepare_command_session()?;
+    let reports = crate::command::encode_set_standby(session.device.transport(), mode)
+        .map_err(|error| error.to_string())?;
+    let target = match mode {
+        0 => "off",
+        1 => "instant",
+        _ => "delayed",
+    };
+    finish_command_with(&mut session, &reports, |status| status.standby == Some(target))
 }
 
 pub fn execute_set_automatic() -> Result<StatusResponse, String> {
@@ -351,10 +720,18 @@ pub fn wake_and_status() -> StatusResponse {
         Ok(s) => s,
         Err(_) => return StatusResponse::disconnected(),
     };
-    if let Err(_) = session.wake() {
-        return StatusResponse::disconnected();
+    let wake_status = match session.wake() {
+        Ok(status) => status,
+        Err(_) => return StatusResponse::disconnected(),
+    };
+    // The 0x0D keepalive does not change fan fields: when the device was
+    // already awake, the status wake read is the current snapshot and a
+    // second bounded read would only wait for the same report again.
+    if wake_status.connected {
+        wake_status
+    } else {
+        session.status()
     }
-    session.status()
 }
 
 #[cfg(test)]
@@ -415,6 +792,9 @@ mod tests {
             target_rpm: None,
             smart_mode: Some(false),
             fixed_gear: false,
+            gear_index: None,
+            standby: None,
+            asleep: None,
             manual: Some(false),
             manual_rpm: None,
             supply: None,
@@ -428,11 +808,134 @@ mod tests {
     }
 
     #[test]
+    fn invalid_rgb_effect_is_rejected_before_any_device_operation() {
+        let operations = std::cell::Cell::new(0);
+        let invalid = Preset {
+            effect: rgb_presets::Effect::Rainbow,
+            brightness: 50,
+            speed: 500,
+            led_count: 5,
+            colors: vec![rgb_presets::Rgb { red: 255, green: 255, blue: 255 }],
+        };
+        let result = execute_rgb_effect_with_plans(invalid, |_| {
+            operations.set(operations.get() + 1); // represents discover/open/wake/write
+            Ok(StatusResponse::disconnected())
+        });
+        assert!(result.is_err());
+        assert_eq!(operations.get(), 0, "invalid effect reached device operations");
+    }
+
+    #[test]
+    fn cooling_baseline_accepts_smart_and_fixed_gear_with_positive_rpm_only() {
+        let mut status = StatusResponse::disconnected();
+        status.connected = true;
+        status.fixed_gear = true;
+        status.smart_mode = Some(false);
+        status.gear_index = Some(2);
+        status.target_rpm = Some(2400);
+        status.current_rpm = Some(2400);
+        assert_eq!(
+            cooling_baseline(&status),
+            Some(CoolingBaseline::FixedGear {
+                gear_index: Some(2),
+                target_rpm: 2400
+            })
+        );
+        status.current_rpm = Some(0);
+        assert_eq!(cooling_baseline(&status), None);
+        status.current_rpm = Some(2400);
+        status.target_rpm = Some(0);
+        assert_eq!(cooling_baseline(&status), None);
+        status.target_rpm = Some(2400);
+        status.smart_mode = Some(true);
+        status.fixed_gear = false;
+        assert_eq!(cooling_baseline(&status), Some(CoolingBaseline::Smart));
+        // Smart carries no daemon target: a zero reported target (before
+        // the first tick Set) must not refuse the baseline.
+        status.target_rpm = Some(0);
+        assert_eq!(cooling_baseline(&status), Some(CoolingBaseline::Smart));
+        status.target_rpm = Some(2400);
+        status.smart_mode = Some(false);
+        assert_eq!(cooling_baseline(&status), None);
+        status.smart_mode = Some(true);
+        status.connected = false;
+        assert_eq!(cooling_baseline(&status), None);
+    }
+
+    #[test]
+    fn baseline_matches_requires_the_same_observable_cooling_mode() {
+        let smart = CoolingBaseline::Smart;
+        let mut status = StatusResponse::disconnected();
+        status.connected = true;
+        status.smart_mode = Some(true);
+        status.target_rpm = Some(1900);
+        status.current_rpm = Some(1900);
+        assert!(baseline_matches(smart, &status));
+        // The firmware curve may choose a new target in Smart mode.
+        status.target_rpm = Some(2300);
+        assert!(baseline_matches(smart, &status));
+        status.smart_mode = Some(false);
+        status.fixed_gear = true;
+        assert!(!baseline_matches(smart, &status));
+
+        let fixed = CoolingBaseline::FixedGear {
+            gear_index: Some(1),
+            target_rpm: 2400,
+        };
+        let mut fixed_status = StatusResponse::disconnected();
+        fixed_status.connected = true;
+        fixed_status.fixed_gear = true;
+        fixed_status.smart_mode = Some(false);
+        fixed_status.gear_index = Some(1);
+        fixed_status.target_rpm = Some(2400);
+        fixed_status.current_rpm = Some(2400);
+        assert!(baseline_matches(fixed, &fixed_status));
+        fixed_status.target_rpm = Some(2100);
+        assert!(!baseline_matches(fixed, &fixed_status));
+        fixed_status.target_rpm = Some(2400);
+        fixed_status.gear_index = Some(3);
+        assert!(!baseline_matches(fixed, &fixed_status));
+        fixed_status.gear_index = Some(1);
+        fixed_status.smart_mode = Some(true);
+        fixed_status.fixed_gear = false;
+        assert!(!baseline_matches(fixed, &fixed_status));
+    }
+
+    #[test]
+    fn experimental_effect_model_gate_and_synthetic_ack_failures_are_closed() {
+        assert!(require_bs2pro_model("BS2 Pro").is_ok());
+        for model in ["BS2", "BS3", "BS3 Pro", ""] {
+            assert!(require_bs2pro_model(model).is_err(), "accepted {model:?}");
+        }
+        for transport in [Transport::Usb, Transport::Bluetooth] {
+            let positive = frame(transport, 0x47, &[1]);
+            let mut input = Reports(VecDeque::from([Ok(positive)]));
+            assert!(wait_for_ack_timeout(&mut input, transport, 0x47, Duration::from_millis(5)).is_ok());
+
+            let negative = frame(transport, 0x47, &[2]);
+            let mut input = Reports(VecDeque::from([Ok(negative)]));
+            assert!(wait_for_ack_timeout(&mut input, transport, 0x47, Duration::from_millis(5)).is_err());
+
+            let mut input = Reports(VecDeque::new());
+            assert_eq!(wait_for_ack_timeout(&mut input, transport, 0x47, Duration::from_millis(5)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        }
+    }
+
+    #[test]
     fn accepts_realtime_mode_ack_and_rejects_other_non_success_payloads() {
         assert!(ack_is_positive(0x23, &[1]));
         assert!(ack_is_positive(0x23, &[3]));
         assert!(!ack_is_positive(0x21, &[3]));
         assert!(!ack_is_positive(0x23, &[2]));
+    }
+
+    #[test]
+    fn standby_mode_byte_maps_reported_modes() {
+        assert_eq!(standby_mode_byte(Some("off")), 0);
+        assert_eq!(standby_mode_byte(Some("instant")), 1);
+        assert_eq!(standby_mode_byte(Some("delayed")), 2);
+        assert_eq!(standby_mode_byte(Some("unknown")), 0);
+        assert_eq!(standby_mode_byte(None), 0);
     }
 
     #[test]
@@ -460,10 +963,68 @@ mod tests {
                     assert_eq!(status.smart_mode, Some(mode == 1));
                     assert_eq!(status.fixed_gear, mode == 0);
                     assert_eq!(status.manual, Some(false));
+                    assert_eq!(status.standby, Some("off"));
+                    assert_eq!(status.asleep, Some(false));
                     assert_eq!(status.current_rpm, Some(1700));
                     assert_eq!(status.target_rpm, Some(1700));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn experimental_rgb_bluetooth_is_rejected_before_hid_open() {
+        let plans = RgbEffectPlans { usb: vec![] };
+        assert!(plans.for_transport(Transport::Usb).is_ok());
+        assert_eq!(
+            plans.for_transport(Transport::Bluetooth).unwrap_err(),
+            "experimental RGB effect upload requires USB; Bluetooth framing is unverified"
+        );
+    }
+
+    #[test]
+    fn simulated_rgb_ack_and_readback_can_coexist_with_stopped_cooling() {
+        // Diagnostic dry run only: the fake stream does not open or command a device.
+        // It verifies why the strip flag alone cannot establish cooling safety.
+        for transport in [Transport::Usb, Transport::Bluetooth] {
+            let mut input = Reports(VecDeque::from([
+                Ok(status(transport, 2, 0, 1, 2400)), // fixed gear before RGB
+                Ok(frame(transport, 0x46, &[1])),     // positive RGB setter ACK
+                Ok(status(transport, 2, 1, 1, 0)),    // firmware enters realtime, target 0
+                Ok(frame(transport, 0x45, &[1])),     // strip power still reads ON
+                Ok(frame(transport, 0x26, &[1])),     // positive recovery ACK
+                Ok(status(transport, 2, 0, 1, 2400)), // fixed gear restored
+            ]));
+            let before = read_status(&mut input, "BS2 Pro", transport, STATUS_TIMEOUT_TEST);
+            assert!(before.fixed_gear);
+            assert_eq!(before.target_rpm, Some(2400));
+
+            let rgb = crate::command::encode_set_rgb_power(transport, true);
+            assert_eq!(rgb[0].command(transport), 0x46);
+            wait_for_ack(&mut input, transport, 0x46).unwrap();
+            let after = read_status(&mut input, "BS2 Pro", transport, STATUS_TIMEOUT_TEST);
+            let mut raw = [0u8; 33];
+            let length = input.read(&mut raw).unwrap();
+            let strip = protocol::parse_frame(&raw[..length], transport).unwrap();
+            assert_eq!(strip.command(), 0x45);
+            assert_eq!(strip.payload(), &[1]);
+            assert_eq!(after.smart_mode, Some(true));
+            assert_eq!(after.target_rpm, Some(0));
+            assert_ne!(after.smart_mode, before.smart_mode);
+
+            let recovery = crate::command::encode_set_gear(
+                transport,
+                crate::command::Gear::Standard,
+                2400,
+                before.supply_max_rpm.unwrap(),
+            )
+            .unwrap();
+            assert_eq!(recovery[0].command(transport), 0x26);
+            wait_for_ack(&mut input, transport, 0x26).unwrap();
+            let restored = read_status(&mut input, "BS2 Pro", transport, STATUS_TIMEOUT_TEST);
+            assert!(restored.fixed_gear);
+            assert_eq!(restored.smart_mode, Some(false));
+            assert_eq!(restored.target_rpm, Some(2400));
         }
     }
 
