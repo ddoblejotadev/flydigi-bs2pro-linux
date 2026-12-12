@@ -6,6 +6,9 @@ readonly API_URL_DEFAULT="https://api.github.com/repos/ddoblejotadev/flydigi-bs2
 readonly RELEASE_API="${FLYDIGI_RELEASE_API:-$API_URL_DEFAULT}"
 readonly INSTALL_ROOT="${FLYDIGI_INSTALL_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/flydigi-bs2pro-linux}"
 readonly DESKTOP_FILE="${FLYDIGI_DESKTOP_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/applications/flydigi-bs2pro-linux.desktop}"
+readonly UDEV_RULES_DIR="${FLYDIGI_UDEV_RULES_DIR:-/etc/udev/rules.d}"
+readonly UDEV_RULE_FILE="${FLYDIGI_UDEV_RULE_FILE:-$UDEV_RULES_DIR/70-flydigi-bs2pro-linux.rules}"
+readonly SUDO_BIN="${FLYDIGI_SUDO:-sudo}"
 
 work_dir=""
 lock_dir=""
@@ -160,19 +163,27 @@ check_latest() {
 }
 
 install_latest() {
-    local fields version title app_name app_url sums_url notes answer
+    local fields version title app_name app_url sums_url notes answer yes=0 udev=0 arg
+    for arg in "$@"; do
+        case "$arg" in
+            --yes) yes=1 ;;
+            --udev) udev=1 ;;
+            *) error "unknown option: $arg" ;;
+        esac
+    done
     fetch_release_json
     mapfile -t fields < <(release_fields)
     version="${fields[0]}"; title="${fields[1]}"; app_name="${fields[2]}"
     app_url="${fields[3]}"; sums_url="${fields[4]}"; notes="${fields[*]:5}"
     printf '\n%s\nVersion: %s\nInstalled: %s\n' "$title" "$version" "$(current_version 2>/dev/null || printf 'not installed')"
     [ -n "$notes" ] && printf '\nRelease notes:\n%s\n' "$notes"
-    if [ "${1:-}" != "--yes" ]; then
+    if [ "$yes" != 1 ]; then
         printf '\nInstall this version after checksum verification? [y/N] '
         IFS= read -r answer
         [[ "$answer" =~ ^[Yy]$ ]] || { printf 'Cancelled. No files changed.\n'; return 0; }
     fi
     install_release "$version" "$app_name" "$app_url" "$sums_url"
+    maybe_install_udev_rule "$udev" "$yes"
 }
 
 rollback() {
@@ -188,29 +199,120 @@ rollback() {
     printf 'Rolled back to %s\n' "$(current_version)"
 }
 
+# Keep the embedded rule byte-identical to
+# packaging/70-flydigi-bs2pro-linux.rules (the installer test diffs them).
+write_udev_rule() {
+    cat <<'EOF'
+# Grant the active desktop user access to supported Flydigi hidraw devices.
+# uaccess is session-scoped; it does not make the device world-writable.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="1002", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="1003", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="1004", TAG+="uaccess"
+EOF
+}
+
+udev_rule_installed() {
+    [ -f "$UDEV_RULE_FILE" ] \
+        && grep -Fq 'ATTRS{idVendor}=="37d7"' "$UDEV_RULE_FILE" \
+        && grep -Fq 'TAG+="uaccess"' "$UDEV_RULE_FILE"
+}
+
+run_privileged() {
+    if [ "$(id -u)" = 0 ]; then
+        "$@"
+    elif command -v "$SUDO_BIN" >/dev/null 2>&1; then
+        "$SUDO_BIN" "$@"
+    else
+        return 127
+    fi
+}
+
+install_udev_rule() {
+    local tmp_rule
+    if udev_rule_installed; then
+        printf 'Device permission rule already installed: %s\n' "$UDEV_RULE_FILE"
+        return 0
+    fi
+    if [ "$(id -u)" != 0 ] && ! command -v "$SUDO_BIN" >/dev/null 2>&1; then
+        printf 'Error: %s not found. Install the rule manually as root:\n' "$SUDO_BIN" >&2
+        printf '  install -m644 packaging/70-flydigi-bs2pro-linux.rules %s\n' "$UDEV_RULE_FILE" >&2
+        return 1
+    fi
+    tmp_rule="$(mktemp)"
+    write_udev_rule > "$tmp_rule"
+    if ! run_privileged install -d -m755 "$UDEV_RULES_DIR"; then
+        rm -f "$tmp_rule"
+        printf 'Error: could not create %s.\n' "$UDEV_RULES_DIR" >&2
+        return 1
+    fi
+    if ! run_privileged install -m644 "$tmp_rule" "$UDEV_RULE_FILE"; then
+        rm -f "$tmp_rule"
+        printf 'Error: could not install the device permission rule.\n' >&2
+        return 1
+    fi
+    rm -f "$tmp_rule"
+    if command -v udevadm >/dev/null 2>&1; then
+        run_privileged udevadm control --reload-rules \
+            || printf 'Warning: udevadm reload failed; the rule applies on next replug or reboot.\n'
+    fi
+    printf 'Installed device permission rule: %s\n' "$UDEV_RULE_FILE"
+    printf 'Replug the cooler if it was already connected.\n'
+}
+
+maybe_install_udev_rule() {
+    local force="${1:-0}" yes="${2:-0}" answer=""
+    if udev_rule_installed; then
+        printf 'Device permission rule already installed.\n'
+        return 0
+    fi
+    if [ "$force" = 1 ]; then
+        install_udev_rule
+        return $?
+    fi
+    if [ "$yes" = 1 ]; then
+        printf '\nDevice permission rule not installed (--yes skips the prompt).\n'
+        printf 'Run "%s --udev" once so the app can access the cooler.\n' "$(basename "$0")"
+        return 0
+    fi
+    printf '\nInstall the device permission rule so the app can access the cooler? It needs sudo. [Y/n] '
+    IFS= read -r answer || answer="n"
+    case "$answer" in
+        ""|[Yy]*)
+            install_udev_rule \
+                || printf 'Continuing without the rule; install it later with "%s --udev".\n' "$(basename "$0")"
+            ;;
+        *)
+            printf 'Skipped. Install it later with "%s --udev".\n' "$(basename "$0")"
+            ;;
+    esac
+}
+
 menu() {
     local choice
     while true; do
         printf '\nFlydigi BS2 Pro Linux installer\n'
         printf 'Installed version: %s\n\n' "$(current_version 2>/dev/null || printf 'not installed')"
-        printf '1) Check for updates\n2) Install latest version\n3) Roll back to previous version\n4) Exit\n\nChoose an action [1-4]: '
+        printf '1) Check for updates\n2) Install latest version\n3) Install device permission rule\n4) Roll back to previous version\n5) Exit\n\nChoose an action [1-5]: '
         IFS= read -r choice || return 0
         case "$choice" in
             1) check_latest ;;
             2) install_latest ;;
-            3) rollback ;;
-            4) return 0 ;;
-            *) printf 'Choose 1, 2, 3, or 4.\n' ;;
+            3) install_udev_rule || true ;;
+            4) rollback ;;
+            5) return 0 ;;
+            *) printf 'Choose 1, 2, 3, 4, or 5.\n' ;;
         esac
     done
 }
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [--check|--install [--yes]|--rollback]
+Usage: $(basename "$0") [--check|--install [--yes] [--udev]|--udev|--rollback]
 
 Interactive mode is used when no action is supplied. AppImage releases are
 verified against SHA256SUMS before the current version is replaced.
+The device permission rule (udev) is installed only after asking, or with
+--udev; it is the only step that uses sudo.
 EOF
 }
 
@@ -219,7 +321,8 @@ acquire_lock
 case "${1:-}" in
     "") menu ;;
     --check) fetch_release_json; show_release ;;
-    --install) install_latest "${2:-}" ;;
+    --install) install_latest "${@:2}" ;;
+    --udev) install_udev_rule ;;
     --rollback) rollback ;;
     --help|-h) usage ;;
     *) usage; exit 2 ;;

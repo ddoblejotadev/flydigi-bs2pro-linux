@@ -21,8 +21,14 @@ A native Qt 6/QML control panel for the Flydigi BS2 Pro cooler on Linux. It prov
    chmod +x flydigi-bs2pro-linux-*.AppImage
    ```
 
-3. Double-click the AppImage to launch it. The application does not require a terminal.
-4. The built-in daemon handles hardware access automatically.
+3. Allow your user to access the cooler (one time only). The installer below offers this automatically; for a direct download, run:
+
+   ```sh
+   curl -fsSL -o /tmp/70-flydigi-bs2pro-linux.rules https://raw.githubusercontent.com/ddoblejotadev/flydigi-bs2pro-linux/main/packaging/70-flydigi-bs2pro-linux.rules && sudo install -m644 /tmp/70-flydigi-bs2pro-linux.rules /etc/udev/rules.d/70-flydigi-bs2pro-linux.rules && sudo udevadm control --reload-rules
+   ```
+
+   Then replug the cooler if it was already connected.
+4. Double-click the AppImage to launch it. The application does not require a terminal. The built-in daemon handles hardware access automatically.
 
 The AppImage contains the GUI, the built-in daemon, and the Qt/QML runtime. No external daemon dependency.
 
@@ -32,7 +38,7 @@ To install or update interactively, download `flydigi-installer` from the same r
 mkdir -p ~/.local/bin && curl --fail --location --output ~/.local/bin/flydigi-installer https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/latest/download/flydigi-installer && chmod +x ~/.local/bin/flydigi-installer && ~/.local/bin/flydigi-installer
 ```
 
-This command downloads an executable installer, not a shell script. The installer shows the installed/latest version and release notes, verifies `SHA256SUMS` before replacing the AppImage, asks for confirmation, and keeps the previous version for rollback. It does not use `sudo` or control the cooler daemon. If you prefer a graphical download, download `flydigi-installer` from the release page, mark it executable, and open it from a terminal.
+This command downloads an executable installer, not a shell script. The installer shows the installed/latest version and release notes, verifies `SHA256SUMS` before replacing the AppImage, asks for confirmation, and keeps the previous version for rollback. After installing, it asks once whether to install the device permission rule — the only step that uses `sudo`, and only after you confirm (or pass `--udev` to skip asking, or run `flydigi-installer --udev` later). The installer never controls the cooler daemon. If you prefer a graphical download, download `flydigi-installer` from the release page, mark it executable, and open it from a terminal.
 
 ### Debian, Ubuntu, Linux Mint, and derivatives
 
@@ -179,7 +185,7 @@ Exact vendor curve values from the Windows application are not claimed as verifi
 
 A local offscreen Release measurement of the installed GUI kept the process alive for 5 seconds with approximately **123 MiB RSS** and **0.00% process CPU** during a 5-second idle sample. This is a Qt/QML desktop baseline, not a claim about every compositor or hardware setup. The GUI remains resident while hidden; its CPU/RAM usage is not artificially throttled.
 
-The GUI uses `QLocalSocket` only, does not execute shell commands, spawn processes, write HID devices, or request elevated privileges. Socket ownership and access permissions remain the daemon's security boundary. The built-in daemon runs with minimal privileges and uses `hidraw` character devices directly; packages do not install services, modify udev rules, or broaden device permissions.
+The GUI uses `QLocalSocket` only, does not execute shell commands, spawn processes, write HID devices, or request elevated privileges. Socket ownership and access permissions remain the daemon's security boundary. The built-in daemon runs with minimal privileges and uses `hidraw` character devices directly; the `.deb` and the installer's confirmed optional step install only that session-scoped `uaccess` rule — no world-writable device permissions and no system services.
 
 ## Build release artifacts
 
