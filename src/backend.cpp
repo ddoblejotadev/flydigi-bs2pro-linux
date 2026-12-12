@@ -15,6 +15,14 @@
 #include <QCoreApplication>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QClipboard>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QGuiApplication>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QUrl>
 #include <algorithm>
 #include <cmath>
 
@@ -82,6 +90,29 @@ bool versionGreater(const QString &latest, const QString &current)
             return latestValue > currentValue;
     }
     return false;
+}
+
+extern "C" {
+    int rename(const char *oldpath, const char *newpath);
+    int symlink(const char *target, const char *linkpath);
+}
+
+/// Atomically point `linkPath` at `target` (temp symlink + rename).
+/// QFile::link creates hard links and QFile::rename refuses existing
+/// destinations, so use symlink(2)/rename(2) directly: the stored
+/// target stays verbatim (relative to the link's directory) and the
+/// rename replaces the old link atomically.
+bool replaceSymlink(const QString &target, const QString &linkPath)
+{
+    const QString tempLink =
+        linkPath + QStringLiteral(".tmp-%1").arg(QCoreApplication::applicationPid());
+    QFile::remove(tempLink);
+    const QByteArray targetBytes = target.toUtf8();
+    const QByteArray tempBytes = tempLink.toUtf8();
+    const QByteArray linkBytes = linkPath.toUtf8();
+    if (::symlink(targetBytes.constData(), tempBytes.constData()) != 0)
+        return false;
+    return ::rename(tempBytes.constData(), linkBytes.constData()) == 0;
 }
 
 bool isKnownPresetEffect(const QString &effect)
@@ -276,6 +307,9 @@ Backend::Backend(QObject *parent)
             const QString effect = state.value(QStringLiteral("presetEffect")).toString();
             if (isKnownPresetEffect(effect))
                 m_presetEffect = effect;
+            m_dismissedVersion = state.value(QStringLiteral("updateDismissedVersion")).toString();
+            m_lastCheckEpoch = state.value(QStringLiteral("updateLastCheck")).toVariant().toLongLong();
+            m_updateEtag = state.value(QStringLiteral("updateEtag")).toString();
         }
     }
     m_reconnect.setInterval(1000);
@@ -292,6 +326,9 @@ Backend::Backend(QObject *parent)
     m_lightTimer.setInterval(140);
     m_lightTimer.setSingleShot(true);
     connect(&m_lightTimer, &QTimer::timeout, this, &Backend::sendLighting);
+
+    m_updateTimer.setInterval(30 * 60 * 1000);
+    connect(&m_updateTimer, &QTimer::timeout, this, &Backend::maybeCheckForUpdates);
 
     connect(&m_command, &QLocalSocket::connected, this, [this] {
         m_problem.clear();
@@ -351,7 +388,8 @@ void Backend::start()
     tryConnect();
     m_reconnect.start();
     m_statusTimer.start();
-    checkForUpdates();
+    m_updateTimer.start();
+    maybeCheckForUpdates();
 }
 
 bool Backend::isVersionNewer(const QString &latest, const QString &current) const
@@ -359,18 +397,124 @@ bool Backend::isVersionNewer(const QString &latest, const QString &current) cons
     return versionGreater(latest, current);
 }
 
+bool Backend::shouldOfferUpdate(const QString &latest) const
+{
+    const QString stripped = latest.startsWith(QLatin1Char('v')) ? latest.mid(1) : latest;
+    return isVersionNewer(stripped, QCoreApplication::applicationVersion())
+        && stripped != m_dismissedVersion;
+}
+
+bool Backend::updateDue() const
+{
+    if (m_lastCheckEpoch <= 0)
+        return true;
+    return QDateTime::currentSecsSinceEpoch() - m_lastCheckEpoch >= 24 * 60 * 60;
+}
+
+void Backend::maybeCheckForUpdates()
+{
+    if (updateDue())
+        checkForUpdates();
+}
+
+QString Backend::updateInstallRoot() const
+{
+    const QString override = qEnvironmentVariable("FLYDIGI_INSTALL_ROOT");
+    if (!override.isEmpty())
+        return override;
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+        + QStringLiteral("/flydigi-bs2pro-linux");
+}
+
+bool Backend::canInstallUpdate() const
+{
+    if (qEnvironmentVariableIsSet("FLYDIGI_ALLOW_DEV_UPDATE"))
+        return true;
+    const QString root = updateInstallRoot();
+    const QFileInfo currentInfo(root + QStringLiteral("/current"));
+    if (!currentInfo.isSymLink() || currentInfo.canonicalFilePath().isEmpty())
+        return false;
+    // Only an installed build may replace itself: the running binary
+    // must live under the install root's versions/ (or an AppImage
+    // mount, where APPDIR points at the extracted tree).
+    const QString appPath = QCoreApplication::applicationFilePath();
+    return currentInfo.canonicalFilePath().startsWith(root + QStringLiteral("/versions/"))
+        && (appPath.startsWith(root + QStringLiteral("/versions/"))
+            || qEnvironmentVariableIsSet("APPDIR"));
+}
+
 void Backend::checkForUpdates()
 {
-    if (m_updateReply || QStandardPaths::isTestModeEnabled()
-        || qEnvironmentVariableIsSet("FLYDIGI_DISABLE_UPDATE_CHECK"))
+    if (m_updateReply)
         return;
-    QNetworkRequest request{
-        QStringLiteral("https://api.github.com/repos/ddoblejotadev/flydigi-bs2pro-linux/releases/latest")};
+    const bool apiOverridden = !qEnvironmentVariable("FLYDIGI_UPDATE_API_URL").isEmpty();
+    if (qEnvironmentVariableIsSet("FLYDIGI_DISABLE_UPDATE_CHECK")
+        || (QStandardPaths::isTestModeEnabled() && !apiOverridden))
+        return;
+    const QString apiUrl = apiOverridden
+        ? qEnvironmentVariable("FLYDIGI_UPDATE_API_URL")
+        : QStringLiteral("https://api.github.com/repos/ddoblejotadev/flydigi-bs2pro-linux/releases/latest");
+    QNetworkRequest request{apiUrl};
     request.setHeader(QNetworkRequest::UserAgentHeader,
                       QStringLiteral("flydigi-bs2pro-linux/%1")
                           .arg(QCoreApplication::applicationVersion()));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    if (!m_updateEtag.isEmpty())
+        request.setRawHeader("If-None-Match", m_updateEtag.toUtf8());
     m_updateReply = m_network.get(request);
     connect(m_updateReply, &QNetworkReply::finished, this, &Backend::onUpdateReplyFinished);
+}
+
+void Backend::finishUpdateCheck(const QString &tag, const QString &notes,
+                                const QString &assetUrl, const QString &sumsUrl,
+                                const QString &assetName, const QString &htmlUrl,
+                                const QString &etag)
+{
+    m_lastCheckEpoch = QDateTime::currentSecsSinceEpoch();
+    if (!etag.isEmpty())
+        m_updateEtag = etag;
+    saveGuiState();
+    if (!shouldOfferUpdate(tag))
+        return;
+    m_latestVersion = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
+    m_releaseNotes = notes;
+    m_assetUrl = assetUrl;
+    m_sumsUrl = sumsUrl;
+    m_assetName = assetName;
+    m_releaseUrl = htmlUrl;
+    m_updateAvailable = true;
+    emit changed();
+}
+
+void Backend::resolveLatestTagFallback()
+{
+    // The GitHub API rate-limits shared IPs; the release page redirect
+    // is not API-rate-limited and resolves the latest tag directly.
+    QNetworkRequest request{
+        QStringLiteral("https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/latest")};
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::ManualRedirectPolicy);
+    auto *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const QUrl location =
+            reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+        const QString tag = location.path().section(QLatin1Char('/'), -1);
+        if (tag.isEmpty()) {
+            qInfo().noquote() << "Update check failed: could not resolve the latest tag";
+            return;
+        }
+        const QString version = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
+        const QString assetName =
+            QStringLiteral("flydigi-bs2pro-linux-%1-x86_64.AppImage").arg(version);
+        const QString base = QStringLiteral(
+                                 "https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/download/")
+            + tag;
+        finishUpdateCheck(tag, QString(), base + QLatin1Char('/') + assetName,
+                          base + QStringLiteral("/flydigi-bs2pro-linux-%1-SHA256SUMS").arg(version),
+                          assetName, location.toString(), QString());
+    });
 }
 
 void Backend::onUpdateReplyFinished()
@@ -379,24 +523,271 @@ void Backend::onUpdateReplyFinished()
     m_updateReply = nullptr;
     if (!reply)
         return;
-    reply->deleteLater();
-    if (reply->error() != QNetworkReply::NoError) {
-        qInfo().noquote() << "Update check failed:" << reply->errorString();
+    const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QString etag = QString::fromUtf8(reply->rawHeader("ETag"));
+    if (statusCode == 304) {
+        reply->deleteLater();
+        m_lastCheckEpoch = QDateTime::currentSecsSinceEpoch();
+        saveGuiState();
         return;
     }
+    if (reply->error() != QNetworkReply::NoError || statusCode / 100 != 2) {
+        qInfo().noquote() << "Update check failed:" << reply->errorString();
+        reply->deleteLater();
+        resolveLatestTagFallback();
+        return;
+    }
+    const QByteArray body = reply->readAll();
+    reply->deleteLater();
     QJsonParseError error{};
-    const QJsonDocument document = QJsonDocument::fromJson(reply->readAll(), &error);
-    if (error.error != QJsonParseError::NoError || !document.isObject())
+    const QJsonDocument document = QJsonDocument::fromJson(body, &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject()) {
+        resolveLatestTagFallback();
         return;
+    }
     const QJsonObject release = document.object();
-    const QString tag = release.value(QStringLiteral("tag_name")).toString();
-    const QString current = QCoreApplication::applicationVersion();
-    if (tag.isEmpty() || current.isEmpty() || !isVersionNewer(tag, current))
-        return;
-    m_latestVersion = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
-    m_releaseUrl = release.value(QStringLiteral("html_url")).toString();
-    m_updateAvailable = true;
+    QString assetUrl;
+    QString sumsUrl;
+    QString assetName;
+    for (const QJsonValue &assetValue : release.value(QStringLiteral("assets")).toArray()) {
+        const QJsonObject asset = assetValue.toObject();
+        const QString name = asset.value(QStringLiteral("name")).toString();
+        if (name.endsWith(QStringLiteral("x86_64.AppImage"))) {
+            assetName = name;
+            assetUrl = asset.value(QStringLiteral("browser_download_url")).toString();
+        } else if (name.endsWith(QStringLiteral("SHA256SUMS"))) {
+            sumsUrl = asset.value(QStringLiteral("browser_download_url")).toString();
+        }
+    }
+    finishUpdateCheck(release.value(QStringLiteral("tag_name")).toString(),
+                      release.value(QStringLiteral("body")).toString(), assetUrl, sumsUrl,
+                      assetName, release.value(QStringLiteral("html_url")).toString(), etag);
+}
+
+void Backend::setUpdateState(const QString &state)
+{
+    m_updateState = state;
     emit changed();
+}
+
+void Backend::failUpdate(const QString &message)
+{
+    m_updateError = message;
+    setUpdateState(QStringLiteral("error"));
+}
+
+void Backend::startUpdateDownload()
+{
+    if (m_sumsReply || m_downloadReply || m_updateState == QStringLiteral("downloading"))
+        return;
+    if (!canInstallUpdate()) {
+        failUpdate(QStringLiteral(
+            "In-app install is only available for installed builds. Use the installer command instead."));
+        return;
+    }
+    if (m_assetUrl.isEmpty() || m_sumsUrl.isEmpty() || m_assetName.isEmpty()) {
+        failUpdate(QStringLiteral(
+            "Release assets are unavailable. Open the release page for details."));
+        return;
+    }
+    m_updateError.clear();
+    m_updateCancelled = false;
+    m_expectedSha256.clear();
+    m_updateProgress = 0;
+    setUpdateState(QStringLiteral("downloading"));
+    QNetworkRequest request{QUrl(m_sumsUrl)};
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    m_sumsReply = m_network.get(request);
+    connect(m_sumsReply, &QNetworkReply::finished, this, &Backend::onSumsFinished);
+}
+
+void Backend::cancelUpdateDownload()
+{
+    m_updateCancelled = true;
+    if (m_sumsReply)
+        m_sumsReply->abort();
+    if (m_downloadReply)
+        m_downloadReply->abort();
+    if (!m_sumsReply && !m_downloadReply)
+        setUpdateState(QStringLiteral("idle"));
+}
+
+void Backend::dismissUpdate()
+{
+    m_dismissedVersion = m_latestVersion;
+    m_updateAvailable = false;
+    saveGuiState();
+    emit changed();
+}
+
+void Backend::openReleasePage()
+{
+    if (!m_releaseUrl.isEmpty())
+        QDesktopServices::openUrl(QUrl(m_releaseUrl));
+}
+
+void Backend::copyInstallerCommand()
+{
+    QGuiApplication::clipboard()->setText(QStringLiteral(
+        "mkdir -p ~/.local/bin && curl --fail --location --output ~/.local/bin/flydigi-installer https://github.com/ddoblejotadev/flydigi-bs2pro-linux/releases/latest/download/flydigi-installer && chmod +x ~/.local/bin/flydigi-installer && ~/.local/bin/flydigi-installer"));
+}
+
+void Backend::relaunchAfterUpdate()
+{
+    const QString appImage =
+        QFileInfo(updateInstallRoot() + QStringLiteral("/current")).canonicalFilePath();
+    if (appImage.isEmpty()) {
+        failUpdate(QStringLiteral("Updated AppImage not found for restart."));
+        return;
+    }
+    QStringList forward;
+    const QStringList args = QCoreApplication::arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        if ((args.at(i) == QStringLiteral("--socket") || args.at(i) == QStringLiteral("-s"))
+            && i + 1 < args.size())
+            forward << args.at(i) << args.at(++i);
+    }
+    if (!QProcess::startDetached(appImage, forward)) {
+        failUpdate(QStringLiteral(
+            "Could not restart the app. Please relaunch Space Station manually."));
+        return;
+    }
+    QCoreApplication::quit();
+}
+
+void Backend::onSumsFinished()
+{
+    auto *reply = m_sumsReply;
+    m_sumsReply = nullptr;
+    if (!reply)
+        return;
+    const QByteArray body = reply->readAll();
+    const bool failed = reply->error() != QNetworkReply::NoError;
+    reply->deleteLater();
+    if (m_updateCancelled) {
+        setUpdateState(QStringLiteral("idle"));
+        return;
+    }
+    if (failed) {
+        failUpdate(QStringLiteral("Could not download the release checksums."));
+        return;
+    }
+    for (const QString &line : QString::fromUtf8(body).split(QLatin1Char('\n'))) {
+        const QStringList fields = line.trimmed().split(QRegularExpression(QStringLiteral("\\s+")));
+        if (fields.size() == 2 && fields.at(1) == m_assetName) {
+            m_expectedSha256 = fields.at(0).toLower();
+            break;
+        }
+    }
+    if (m_expectedSha256.size() != 64) {
+        failUpdate(QStringLiteral("Release checksums did not include the AppImage."));
+        return;
+    }
+    const QString dir = updateInstallRoot() + QStringLiteral("/versions/") + m_latestVersion;
+    QDir().mkpath(dir);
+    const QString partPath = dir + QStringLiteral("/.") + m_assetName + QStringLiteral(".part");
+    QFile::remove(partPath);
+    m_downloadFile = std::make_unique<QFile>(partPath);
+    if (!m_downloadFile->open(QIODevice::WriteOnly)) {
+        m_downloadFile.reset();
+        failUpdate(QStringLiteral("Could not create the download file."));
+        return;
+    }
+    QNetworkRequest request{QUrl(m_assetUrl)};
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    m_downloadReply = m_network.get(request);
+    connect(m_downloadReply, &QNetworkReply::readyRead, this, [this] {
+        if (m_downloadReply && m_downloadFile)
+            m_downloadFile->write(m_downloadReply->readAll());
+    });
+    connect(m_downloadReply, &QNetworkReply::downloadProgress, this,
+            [this](qint64 received, qint64 total) {
+                if (total > 0) {
+                    m_updateProgress = static_cast<int>(received * 100 / total);
+                    emit changed();
+                }
+            });
+    connect(m_downloadReply, &QNetworkReply::finished, this, &Backend::onDownloadFinished);
+}
+
+void Backend::onDownloadFinished()
+{
+    auto *reply = m_downloadReply;
+    m_downloadReply = nullptr;
+    if (!reply)
+        return;
+    if (m_downloadFile && reply->isOpen())
+        m_downloadFile->write(reply->readAll());
+    const bool failed = reply->error() != QNetworkReply::NoError;
+    const QString errorText = reply->errorString();
+    reply->deleteLater();
+    const QString dir = updateInstallRoot() + QStringLiteral("/versions/") + m_latestVersion;
+    const QString partPath = dir + QStringLiteral("/.") + m_assetName + QStringLiteral(".part");
+    if (m_downloadFile)
+        m_downloadFile->close();
+    if (m_updateCancelled) {
+        if (m_downloadFile) {
+            m_downloadFile->remove();
+            m_downloadFile.reset();
+        }
+        setUpdateState(QStringLiteral("idle"));
+        return;
+    }
+    if (failed) {
+        if (m_downloadFile) {
+            m_downloadFile->remove();
+            m_downloadFile.reset();
+        }
+        failUpdate(QStringLiteral("Download failed: %1").arg(errorText));
+        return;
+    }
+    setUpdateState(QStringLiteral("verifying"));
+    QFile file(partPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        failUpdate(QStringLiteral("Could not read the downloaded file."));
+        return;
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(&file);
+    file.close();
+    if (QString::fromLatin1(hash.result().toHex()).toLower() != m_expectedSha256) {
+        QFile::remove(partPath);
+        m_downloadFile.reset();
+        failUpdate(QStringLiteral("Checksum mismatch — the download was discarded."));
+        return;
+    }
+    setUpdateState(QStringLiteral("installing"));
+    m_downloadFile.reset();
+    const QString finalPath = dir + QLatin1Char('/') + m_assetName;
+    QFile::remove(finalPath);
+    if (!QFile::rename(partPath, finalPath)) {
+        failUpdate(QStringLiteral("Could not install the downloaded file."));
+        return;
+    }
+    QFileDevice::Permissions permissions = QFileInfo(finalPath).permissions();
+    permissions |= QFileDevice::ExeOwner | QFileDevice::ExeUser | QFileDevice::ExeGroup
+        | QFileDevice::ExeOther;
+    QFile(finalPath).setPermissions(permissions);
+    const QString root = updateInstallRoot();
+    const QString currentPath = root + QStringLiteral("/current");
+    const QString oldTarget = QFileInfo(currentPath).symLinkTarget();
+    if (!oldTarget.isEmpty()) {
+        const QString oldAbsolute = oldTarget.startsWith(QLatin1Char('/'))
+            ? oldTarget
+            : root + QLatin1Char('/') + oldTarget;
+        replaceSymlink(QDir(root).relativeFilePath(QDir::cleanPath(oldAbsolute)),
+                       root + QStringLiteral("/previous"));
+    }
+    if (!replaceSymlink(QStringLiteral("versions/%1/%2").arg(m_latestVersion, m_assetName),
+                         currentPath)) {
+        failUpdate(QStringLiteral("Could not switch the current version."));
+        return;
+    }
+    m_updateInstalled = true;
+    m_updateProgress = 100;
+    setUpdateState(QStringLiteral("done"));
 }
 
 void Backend::tryConnect()
@@ -678,9 +1069,15 @@ void Backend::setPresetEffect(const QString &effect)
 void Backend::saveGuiState() const
 {
     QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
-    const QJsonObject state{{QStringLiteral("lightMode"), m_lightMode},
-                            {QStringLiteral("speed"), m_rgbEffectSpeed},
-                            {QStringLiteral("presetEffect"), m_presetEffect}};
+    QJsonObject state{{QStringLiteral("lightMode"), m_lightMode},
+                      {QStringLiteral("speed"), m_rgbEffectSpeed},
+                      {QStringLiteral("presetEffect"), m_presetEffect}};
+    if (!m_dismissedVersion.isEmpty())
+        state.insert(QStringLiteral("updateDismissedVersion"), m_dismissedVersion);
+    if (m_lastCheckEpoch > 0)
+        state.insert(QStringLiteral("updateLastCheck"), m_lastCheckEpoch);
+    if (!m_updateEtag.isEmpty())
+        state.insert(QStringLiteral("updateEtag"), m_updateEtag);
     QFile file(guiStatePath());
     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         file.write(QJsonDocument(state).toJson());

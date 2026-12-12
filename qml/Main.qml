@@ -35,6 +35,142 @@ Window {
         onActivated: backend.releaseManual()
     }
 
+    Dialog {
+        id: updateDialog
+        objectName: "updateDialog"
+        anchors.centerIn: parent
+        width: Math.min(560, window.width - 40)
+        modal: true
+        title: "Update available"
+        standardButtons: Dialog.NoButton
+        visible: false
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+
+            Text {
+                Layout.fillWidth: true
+                text: "Space Station v" + backend.latestVersion + " is ready to install."
+                color: Theme.text
+                font.family: Theme.ui
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+
+            Flickable {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(170, notesText.implicitHeight)
+                visible: backend.releaseNotes.length > 0
+                clip: true
+                contentHeight: notesText.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+
+                Text {
+                    id: notesText
+                    width: parent.width
+                    text: backend.releaseNotes
+                    color: Theme.muted
+                    font.family: Theme.ui
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 6
+                radius: 3
+                color: Theme.surfaceHi
+                visible: backend.updateState === "downloading" || backend.updateState === "verifying" || backend.updateState === "installing"
+
+                Rectangle {
+                    anchors.left: parent.left
+                    height: parent.height
+                    radius: 3
+                    width: parent.width * backend.updateProgress / 100
+                    color: Theme.accent
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: backend.updateState === "downloading" || backend.updateState === "done" || backend.updateError.length > 0
+                text: backend.updateState === "done"
+                      ? "Update installed. Restart Space Station to use it."
+                      : (backend.updateError.length > 0 ? backend.updateError
+                                                        : "Downloading… " + backend.updateProgress + "%")
+                color: backend.updateError.length > 0 ? Theme.warn : Theme.muted
+                font.family: Theme.ui
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Pill {
+                    objectName: "updateInstallButton"
+                    visible: backend.canInstallUpdate && backend.updateState !== "downloading" && backend.updateState !== "done"
+                    label: "Update now"
+                    tone: Theme.accent
+                    filled: true
+                    clickable: true
+                    onClicked: backend.startUpdateDownload()
+                }
+
+                Pill {
+                    visible: backend.updateState === "done"
+                    label: "Restart now"
+                    tone: Theme.accent
+                    filled: true
+                    clickable: true
+                    onClicked: backend.relaunchAfterUpdate()
+                }
+
+                Pill {
+                    visible: backend.updateState === "downloading"
+                    label: "Cancel"
+                    tone: Theme.muted
+                    clickable: true
+                    onClicked: backend.cancelUpdateDownload()
+                }
+
+                Pill {
+                    label: "Copy installer command"
+                    tone: Theme.muted
+                    clickable: true
+                    onClicked: backend.copyInstallerCommand()
+                }
+
+                Pill {
+                    label: "Release page"
+                    tone: Theme.muted
+                    clickable: true
+                    onClicked: backend.openReleasePage()
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Pill {
+                    label: "Ignore this version"
+                    tone: Theme.muted
+                    clickable: true
+                    onClicked: { backend.dismissUpdate(); updateDialog.close(); }
+                }
+
+                Pill {
+                    label: "Later"
+                    tone: Theme.muted
+                    clickable: true
+                    onClicked: updateDialog.close()
+                }
+            }
+        }
+    }
+
     Shortcut {
         sequence: "0"
         onActivated: backend.setLightMode("off")
@@ -323,7 +459,7 @@ Window {
                     tone: Theme.accent
                     filled: true
                     clickable: true
-                    onClicked: Qt.openUrlExternally(backend.releaseUrl)
+                    onClicked: updateDialog.open()
                 }
 
                 Pill {

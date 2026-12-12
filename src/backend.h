@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QFile>
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QNetworkAccessManager>
@@ -8,6 +9,8 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+
+#include <memory>
 
 /// Client for the built-in flydigi-bs2pro-linux daemon.
 ///
@@ -57,6 +60,11 @@ class Backend : public QObject
     Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY changed)
     Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY changed)
     Q_PROPERTY(QString releaseUrl READ releaseUrl NOTIFY changed)
+    Q_PROPERTY(QString updateState READ updateState NOTIFY changed)
+    Q_PROPERTY(int updateProgress READ updateProgress NOTIFY changed)
+    Q_PROPERTY(QString updateError READ updateError NOTIFY changed)
+    Q_PROPERTY(QString releaseNotes READ releaseNotes NOTIFY changed)
+    Q_PROPERTY(bool canInstallUpdate READ canInstallUpdate NOTIFY changed)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -104,6 +112,14 @@ public:
     QVariantList demands() const { return m_demands; }
     QString problem() const { return m_problem; }
     QVariantList savedCustomCurve() const;
+    QString updateState() const { return m_updateState; }
+    int updateProgress() const { return m_updateProgress; }
+    QString updateError() const { return m_updateError; }
+    QString releaseNotes() const { return m_releaseNotes; }
+    /// True only for installed builds that can swap their own AppImage.
+    bool canInstallUpdate() const;
+    /// True when `latest` is newer than the running version and was not dismissed.
+    Q_INVOKABLE bool shouldOfferUpdate(const QString &latest) const;
     bool updateAvailable() const { return m_updateAvailable; }
     QString latestVersion() const { return m_latestVersion; }
     QString releaseUrl() const { return m_releaseUrl; }
@@ -117,6 +133,13 @@ public slots:
     /// Best-effort check for a newer release; failures are silent and
     /// never surface as a problem banner.
     void checkForUpdates();
+    void maybeCheckForUpdates();
+    void startUpdateDownload();
+    void cancelUpdateDownload();
+    void dismissUpdate();
+    void openReleasePage();
+    void copyInstallerCommand();
+    void relaunchAfterUpdate();
 
     /// Hold a speed by hand. Zero is a stop, not "release".
     void holdSpeed(int rpm);
@@ -202,6 +225,17 @@ private:
     void saveGuiState() const;
     void sendLighting();
     void onUpdateReplyFinished();
+    void onSumsFinished();
+    void onDownloadFinished();
+    void resolveLatestTagFallback();
+    void finishUpdateCheck(const QString &tag, const QString &notes,
+                           const QString &assetUrl, const QString &sumsUrl,
+                           const QString &assetName, const QString &htmlUrl,
+                           const QString &etag);
+    void setUpdateState(const QString &state);
+    void failUpdate(const QString &message);
+    QString updateInstallRoot() const;
+    bool updateDue() const;
     void fail(const QString &message);
     void readLines(QLocalSocket *socket, QByteArray &buffer);
 
@@ -254,4 +288,21 @@ private:
     QString m_releaseUrl;
     QNetworkAccessManager m_network;
     QNetworkReply *m_updateReply = nullptr;
+    QString m_updateState = QStringLiteral("idle");
+    int m_updateProgress = 0;
+    QString m_updateError;
+    QString m_releaseNotes;
+    QString m_assetUrl;
+    QString m_sumsUrl;
+    QString m_assetName;
+    QString m_expectedSha256;
+    qint64 m_lastCheckEpoch = 0;
+    QString m_updateEtag;
+    QString m_dismissedVersion;
+    bool m_updateInstalled = false;
+    bool m_updateCancelled = false;
+    QTimer m_updateTimer;
+    QNetworkReply *m_sumsReply = nullptr;
+    QNetworkReply *m_downloadReply = nullptr;
+    std::unique_ptr<QFile> m_downloadFile;
 };

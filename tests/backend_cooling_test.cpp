@@ -1,6 +1,12 @@
 #include "backend.h"
 
 #include <QFile>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QJsonArray>
 #include <QStandardPaths>
 #include <QJsonDocument>
@@ -344,6 +350,103 @@ private slots:
         QVERIFY(!backend->isVersionNewer(QStringLiteral("abc"), QStringLiteral("0.1.30")));
         QVERIFY(!backend->updateAvailable());
         QVERIFY(backend->latestVersion().isEmpty());
+        QVERIFY(backend->shouldOfferUpdate(QStringLiteral("0.2.0")));
+
+        // A dismissed version is persisted and no longer offered.
+        const QString configDir =
+            QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        QVERIFY(QDir().mkpath(configDir));
+        QFile stateFile(configDir + QStringLiteral("/gui-state.json"));
+        QVERIFY(stateFile.open(QIODevice::WriteOnly));
+        stateFile.write(QJsonDocument(QJsonObject{
+                                        {QStringLiteral("updateDismissedVersion"), QStringLiteral("0.2.0")}})
+                            .toJson());
+        stateFile.close();
+        Backend dismissedBackend;
+        QVERIFY(!dismissedBackend.shouldOfferUpdate(QStringLiteral("0.2.0")));
+        QVERIFY(dismissedBackend.shouldOfferUpdate(QStringLiteral("0.2.1")));
+    }
+
+    void updaterDownloadsVerifiesAndSwapsCurrent()
+    {
+        qunsetenv("FLYDIGI_DISABLE_UPDATE_CHECK");
+        QTemporaryDir installRoot;
+        QVERIFY(installRoot.isValid());
+        const QString oldDir = installRoot.path() + "/versions/0.1.31";
+        QVERIFY(QDir().mkpath(oldDir));
+        const QString oldName = "flydigi-bs2pro-linux-0.1.31-x86_64.AppImage";
+        QFile oldFile(oldDir + "/" + oldName);
+        QVERIFY(oldFile.open(QIODevice::WriteOnly));
+        oldFile.write("old-image");
+        oldFile.close();
+        QVERIFY(QFile::link("versions/0.1.31/" + oldName, installRoot.path() + "/current"));
+        qputenv("FLYDIGI_INSTALL_ROOT", installRoot.path().toUtf8());
+        qputenv("FLYDIGI_ALLOW_DEV_UPDATE", "1");
+
+        const QByteArray payload = "fake-appimage-0.2.0";
+        const QString sums = QString::fromLatin1(
+                                 QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex())
+            + "  flydigi-bs2pro-linux-0.2.0-x86_64.AppImage\n";
+        QTcpServer http;
+        QVERIFY(http.listen(QHostAddress::LocalHost, 0));
+        const QString base = "http://127.0.0.1:" + QString::number(http.serverPort());
+        connect(&http, &QTcpServer::newConnection, this, [&] {
+            while (auto *socket = http.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, this, [socket, payload, sums, base] {
+                    const QString request = QString::fromUtf8(socket->readAll());
+                    QByteArray body;
+                    QString contentType = "application/octet-stream";
+                    if (request.contains("/latest")) {
+                        contentType = "application/json";
+                        body = QJsonDocument(QJsonObject{
+                                                 {"tag_name", "v0.2.0"},
+                                                 {"html_url", base + "/release"},
+                                                 {"body", "Fixes and improvements"},
+                                                 {"assets",
+                                                  QJsonArray{
+                                                      QJsonObject{{"name", "flydigi-bs2pro-linux-0.2.0-x86_64.AppImage"},
+                                                                  {"browser_download_url", base + "/appimage"}},
+                                                      QJsonObject{{"name", "flydigi-bs2pro-linux-0.2.0-SHA256SUMS"},
+                                                                  {"browser_download_url", base + "/sums"}}}}})
+                                   .toJson(QJsonDocument::Compact);
+                    } else if (request.contains("/sums")) {
+                        body = sums.toUtf8();
+                    } else if (request.contains("/appimage")) {
+                        body = payload;
+                    }
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: " + contentType.toUtf8()
+                                  + "\r\nContent-Length: " + QByteArray::number(body.size())
+                                  + "\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        qputenv("FLYDIGI_UPDATE_API_URL", (base + "/latest").toUtf8());
+
+        backend->checkForUpdates();
+        QTRY_VERIFY(backend->updateAvailable());
+        QCOMPARE(backend->latestVersion(), QString("0.2.0"));
+        QVERIFY(backend->canInstallUpdate());
+        backend->startUpdateDownload();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            backend->updateState() == QStringLiteral("done") || backend->updateState() == QStringLiteral("error"),
+            10000);
+        QCOMPARE(backend->updateState(), QStringLiteral("done"));
+
+        const QString newPath =
+            installRoot.path() + "/versions/0.2.0/flydigi-bs2pro-linux-0.2.0-x86_64.AppImage";
+        QFile installed(newPath);
+        QVERIFY(installed.open(QIODevice::ReadOnly));
+        QCOMPARE(installed.readAll(), payload);
+        QCOMPARE(QFileInfo(installRoot.path() + "/current").canonicalFilePath(),
+                 QFileInfo(newPath).canonicalFilePath());
+        QVERIFY(QFileInfo(installRoot.path() + "/previous").symLinkTarget()
+                    .contains(QStringLiteral("0.1.31")));
+
+        qunsetenv("FLYDIGI_UPDATE_API_URL");
+        qunsetenv("FLYDIGI_ALLOW_DEV_UPDATE");
+        qunsetenv("FLYDIGI_INSTALL_ROOT");
+        qputenv("FLYDIGI_DISABLE_UPDATE_CHECK", "1");
     }
 
     void customCurveDisconnected()
