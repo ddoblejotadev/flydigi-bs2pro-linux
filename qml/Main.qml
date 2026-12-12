@@ -305,6 +305,27 @@ Window {
 
                 Item { Layout.fillWidth: true }
 
+                Text {
+                    objectName: "deviceHelpHint"
+                    visible: !backend.connected
+                    text: "Cooler not detected — check the USB/BT connection. If it stays missing, install the device permission rule (see README)."
+                    color: Theme.warn
+                    font.family: Theme.ui
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                    Layout.maximumWidth: 420
+                }
+
+                Pill {
+                    objectName: "updateAvailablePill"
+                    visible: backend.updateAvailable
+                    label: "Update v" + backend.latestVersion + " available"
+                    tone: Theme.accent
+                    filled: true
+                    clickable: true
+                    onClicked: Qt.openUrlExternally(backend.releaseUrl)
+                }
+
                 Pill {
                     visible: backend.problem.length > 0
                     label: backend.problem

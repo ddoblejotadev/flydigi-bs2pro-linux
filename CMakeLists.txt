@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(flydigi-bs2pro-linux VERSION 0.1.27 LANGUAGES CXX)
+project(flydigi-bs2pro-linux VERSION 0.1.31 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,7 +36,11 @@ target_link_libraries(flydigi-bs2pro-linux PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::Widgets
+    Qt6::Network
 )
+
+target_compile_definitions(flydigi-bs2pro-linux PRIVATE
+    FLYDIGI_APP_VERSION="${PROJECT_VERSION}")
 
 include(CTest)
 if(BUILD_TESTING)
@@ -49,6 +53,9 @@ if(BUILD_TESTING)
     target_include_directories(backend_cooling_test PRIVATE src)
     target_link_libraries(backend_cooling_test PRIVATE Qt6::Gui Qt6::Network Qt6::Test)
     add_test(NAME backend_cooling_test COMMAND backend_cooling_test)
+    set_tests_properties(backend_cooling_test PROPERTIES
+        ENVIRONMENT "FLYDIGI_DISABLE_UPDATE_CHECK=1"
+    )
 
     qt_add_executable(resident_lifecycle_test
         tests/resident_lifecycle_test.cpp
@@ -69,7 +76,7 @@ if(BUILD_TESTING)
         Qt6::Quick Qt6::Widgets Qt6::Network Qt6::Test)
     add_test(NAME resident_lifecycle_test COMMAND resident_lifecycle_test)
     set_tests_properties(resident_lifecycle_test PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;FLYDIGI_DISABLE_UPDATE_CHECK=1"
         TIMEOUT 20
     )
 
@@ -89,7 +96,7 @@ if(BUILD_TESTING)
     target_link_libraries(cooling_ui_test PRIVATE Qt6::Quick Qt6::Network Qt6::Test)
     add_test(NAME cooling_ui_test COMMAND cooling_ui_test)
     set_tests_properties(cooling_ui_test PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;FLYDIGI_DISABLE_UPDATE_CHECK=1"
         TIMEOUT 20
     )
 
@@ -109,7 +116,7 @@ if(BUILD_TESTING)
     target_link_libraries(visual_layout_test PRIVATE Qt6::Quick Qt6::Network Qt6::Test)
     add_test(NAME visual_layout_test COMMAND visual_layout_test)
     set_tests_properties(visual_layout_test PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;FLYDIGI_DISABLE_UPDATE_CHECK=1"
         TIMEOUT 30
     )
 endif()
