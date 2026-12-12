@@ -98,7 +98,7 @@ cmake --install build --prefix "$HOME/.local"
 - **Eight presets apply on tap** — no Send button, no confirmation. The first tap powers the strip on, then uploads the effect. Frame colors are ported from the official service conversion, so what the card previews is what the strip shows. Verified animating on real BS2 Pro hardware over USB.
 - **Preset editor**: live animated preview, editable color sequence (add / remove / reorder chips, HSV sliders plus quick swatches), per-preset speed, optional custom name shown as the card badge, and one-tap reset to the official default. Your edits persist per preset across restarts, as do the selected preset and speed.
 - The daemon coordinates rapid preset changes so a busy firmware doesn't drop updates, and a refused upload (device busy, cooling confirmed intact) never costs you AUTO.
-- Honest limits: effect uploads are **USB-only** (the daemon rejects them on Bluetooth rather than sending unverified framing), and they are ACK-confirmed but have no pattern readback — the cooler cannot be asked which effect is playing.
+- Honest limits: effect uploads run over USB or Bluetooth (both ACK-confirmed with cooling preservation; the Bluetooth framing mirrors the proven generic BT framing), and they have no pattern readback — the cooler cannot be asked which effect is playing.
 
 ### Resident behavior
 

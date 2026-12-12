@@ -584,7 +584,7 @@ fn handle_connection_with_features(
                         "lighting": status["lighting"],
                         "strip_on": status["strip_on"],
                         "standby": status["standby"],
-                        "experimental_rgb_effects": status["transport"].as_str() == Some("cable"),
+                        "experimental_rgb_effects": status["connected"].as_bool().unwrap_or(false),
                         "curve_preset": flydigi_bs2pro_linux_daemon::curve::load_active().preset,
                         "revision": status["revision"],
                         "demands": status["demands"],
@@ -928,7 +928,7 @@ fn main() {
         match argument.as_str() {
             "--experimental-rgb-effects" => experimental_rgb_effects = true,
             "--help" | "-h" => {
-                println!("Usage: flydigi-bs2pro-linux-daemon [--experimental-rgb-effects]\n\nRGB lighting is part of the daemon: strip on/off (0x46 with 0x45 readback) and experimental effects (set_lighting effect requests that also set experimental:true, USB cable on BS2 Pro only) snapshot the cooling mode first and restore and verify it afterwards if the firmware changed it, so Auto is preserved. The --experimental-rgb-effects flag is accepted for compatibility and no longer changes behavior. This remains an unverified Linux endpoint hypothesis; 0x43 may replace saved lighting in flash, fan RPM may transiently fall to zero during the write, and effects have no readback.");
+                println!("Usage: flydigi-bs2pro-linux-daemon [--experimental-rgb-effects]\n\nRGB lighting is part of the daemon: strip on/off (0x46 with 0x45 readback) and experimental effects (set_lighting effect requests that also set experimental:true, USB or Bluetooth on BS2 Pro) snapshot the cooling mode first and restore and verify it afterwards if the firmware changed it, so Auto is preserved. The --experimental-rgb-effects flag is accepted for compatibility and no longer changes behavior. This remains an unverified Linux endpoint hypothesis; 0x43 may replace saved lighting in flash, fan RPM may transiently fall to zero during the write, and effects have no readback.");
                 return;
             }
             _ => {
@@ -1288,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn status_advertises_experimental_rgb_capability_on_cable_without_startup_flag() {
+    fn status_advertises_experimental_rgb_capability_on_any_transport_without_startup_flag() {
         let owner_off = Arc::new(Owner::start(
             FakeBackend::new(Arc::new(Mutex::new(Vec::new()))),
             8,
@@ -1299,8 +1299,8 @@ mod tests {
             8,
             Duration::from_secs(10),
         ));
-        // The fake status reports transport "cable", so the capability is
-        // advertised regardless of the legacy startup flag value.
+        // The capability is advertised on any connected transport
+        // regardless of the legacy startup flag value.
         assert_eq!(
             ipc_feature(owner_off, r#"{"request":"status"}"#, false)["experimental_rgb_effects"],
             true

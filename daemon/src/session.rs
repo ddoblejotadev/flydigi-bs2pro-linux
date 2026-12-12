@@ -219,13 +219,19 @@ impl Session {
         Ok(())
     }
 
-    /// Experimental USB effect reports place the command after a leading report slot.
-    fn execute_rgb_usb_reports(&mut self, reports: &[Report]) -> io::Result<()> {
+    /// Effect reports carry the command at index 3 on both transports
+    /// (USB: [0, 0x5a, 0xa5, cmd, ..], Bluetooth: [0x02, 0x5a, 0xa5, cmd, ..]).
+    fn execute_rgb_reports(&mut self, reports: &[Report]) -> io::Result<()> {
         for report in reports {
             self.input.write_all(&report.bytes)?;
             self.input.flush()?;
             thread::sleep(Duration::from_millis(5));
-            wait_for_ack_timeout(&mut self.input, Transport::Usb, report.bytes[3], RGB_ACK_TIMEOUT)?;
+            wait_for_ack_timeout(
+                &mut self.input,
+                self.device.transport(),
+                report.bytes[3],
+                RGB_ACK_TIMEOUT,
+            )?;
         }
         Ok(())
     }
@@ -537,13 +543,14 @@ pub fn execute_set_gear(gear: crate::command::Gear, rpm: u16) -> Result<StatusRe
 
 struct RgbEffectPlans {
     usb: Vec<Report>,
+    bluetooth: Vec<Report>,
 }
 
 impl RgbEffectPlans {
-    fn for_transport(&self, transport: Transport) -> Result<&[Report], String> {
+    fn for_transport(&self, transport: Transport) -> &[Report] {
         match transport {
-            Transport::Usb => Ok(&self.usb),
-            Transport::Bluetooth => Err("experimental RGB effect upload requires USB; Bluetooth framing is unverified".into()),
+            Transport::Usb => &self.usb,
+            Transport::Bluetooth => &self.bluetooth,
         }
     }
 }
@@ -558,7 +565,9 @@ fn make_rgb_effect_plans(preset: &Preset) -> Result<RgbEffectPlans, String> {
     }
     let usb = crate::command::plan_rgb_effect(Transport::Usb, &buffer)
         .map_err(|error| error.to_string())?;
-    Ok(RgbEffectPlans { usb })
+    let bluetooth = crate::command::plan_rgb_effect(Transport::Bluetooth, &buffer)
+        .map_err(|error| error.to_string())?;
+    Ok(RgbEffectPlans { usb, bluetooth })
 }
 
 fn execute_rgb_effect_with_plans<F>(
@@ -568,9 +577,8 @@ fn execute_rgb_effect_with_plans<F>(
 where
     F: FnOnce(RgbEffectPlans) -> Result<StatusResponse, RgbError>,
 {
-    // Validation and the USB plan are pure and complete before discovery;
-    // Bluetooth is rejected before opening or waking a device. Plan
-    // failures happen before any write, so they are NotSent.
+    // Validation and both transport plans are pure and complete before
+    // discovery. Plan failures happen before any write, so they are NotSent.
     let plans = make_rgb_effect_plans(&preset).map_err(RgbError::NotSent)?;
     execute(plans)
 }
@@ -586,7 +594,7 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError
             .ok_or_else(|| RgbError::NotSent("no device yet".into()))?;
         // Reject unsupported models before obtaining a writable endpoint.
         require_bs2pro_model(device.model()).map_err(RgbError::NotSent)?;
-        let reports = plans.for_transport(device.transport()).map_err(RgbError::NotSent)?;
+        let reports = plans.for_transport(device.transport());
         let mut session =
             Session::open_writable(device).map_err(|error| RgbError::NotSent(error.to_string()))?;
         let wake_status = session
@@ -629,7 +637,7 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError
             upload = session.execute_reports_with_ack_timeout(&power, RGB_ACK_TIMEOUT);
         }
         if upload.is_ok() {
-            upload = session.execute_rgb_usb_reports(reports);
+            upload = session.execute_rgb_reports(reports);
         }
         if let Err(error) = upload {
             // A lost ACK (e.g. firmware still busy committing the previous
@@ -973,13 +981,13 @@ mod tests {
     }
 
     #[test]
-    fn experimental_rgb_bluetooth_is_rejected_before_hid_open() {
-        let plans = RgbEffectPlans { usb: vec![] };
-        assert!(plans.for_transport(Transport::Usb).is_ok());
-        assert_eq!(
-            plans.for_transport(Transport::Bluetooth).unwrap_err(),
-            "experimental RGB effect upload requires USB; Bluetooth framing is unverified"
-        );
+    fn rgb_effect_plans_select_reports_per_transport() {
+        let plans = RgbEffectPlans {
+            usb: vec![crate::command::Report { bytes: vec![1] }],
+            bluetooth: vec![crate::command::Report { bytes: vec![2] }],
+        };
+        assert_eq!(plans.for_transport(Transport::Usb)[0].bytes, vec![1]);
+        assert_eq!(plans.for_transport(Transport::Bluetooth)[0].bytes, vec![2]);
     }
 
     #[test]

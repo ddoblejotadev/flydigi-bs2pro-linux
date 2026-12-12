@@ -1366,10 +1366,8 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 text: !backend.experimentalRgbEffects
-                      ? "Connect over USB to enable RGB presets."
-                      : (backend.transport === "bluetooth"
-                         ? "Effects upload over USB only; on Bluetooth the daemon rejects the upload without touching the fan."
-                         : "Tap a preset to apply · Edit for its colors — fan mode preserved.")
+                      ? "Connect the cooler to enable RGB presets."
+                      : "Tap a preset to apply · Edit for its colors — fan mode preserved."
                 color: Theme.muted
                 font.family: Theme.ui
                 font.pixelSize: card.compact ? 11 : 12
