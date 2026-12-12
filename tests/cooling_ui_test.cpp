@@ -98,6 +98,9 @@ private:
         auto *pill = item("updateAvailablePill");
         QVERIFY(pill);
         QVERIFY(!pill->isVisible());
+        auto *dialog = item("updateDialog");
+        QVERIFY(dialog);
+        QVERIFY(!dialog->isVisible());
         report({{"reply", "status"}, {"connected", true}, {"smart_mode", true}});
         QTRY_VERIFY(!hint->isVisible());
     }
