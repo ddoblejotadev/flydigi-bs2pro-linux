@@ -1112,7 +1112,7 @@ Rectangle {
 
         Text {
             Layout.fillWidth: true
-            text: "RGB power is confirmed by daemon status. The daemon preserves your fan mode: if the RGB command changes it, the previous cooling mode is restored and verified. Animated presets are below: sending one powers the strip on and uploads the effect without changing your fan mode. On the BS2 Pro they have not yet produced a visible change."
+            text: "RGB power is confirmed by daemon status. The daemon preserves your fan mode: if the RGB command changes it, the previous cooling mode is restored and verified. Animated presets are below: sending one powers the strip on and uploads the effect without changing your fan mode."
             color: Theme.muted
             font.family: Theme.ui
             font.pixelSize: card.compact ? 11 : 12
