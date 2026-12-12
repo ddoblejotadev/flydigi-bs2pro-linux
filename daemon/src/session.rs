@@ -20,7 +20,13 @@ use std::time::{Duration, Instant};
 /// Maximum wait for an unsolicited status report on the preferred endpoint.
 pub const STATUS_TIMEOUT: Duration = Duration::from_millis(250);
 
-#[derive(Debug, Serialize, PartialEq)]
+/// ACK wait for RGB effect uploads. A healthy device ACKs in a few
+/// milliseconds, but one finishing a just-committed effect can take
+/// longer to ACK the next session's first reports; timing out there
+/// would poison the Owner for a merely busy firmware.
+const RGB_ACK_TIMEOUT: Duration = Duration::from_millis(1200);
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct StatusResponse {
     pub reply: &'static str,
     pub model: &'static str,
@@ -128,7 +134,7 @@ impl Session {
 
     /// Wake the device by sending SetStandby(Off) if it appears asleep.
     /// Requires a writable handle; caller must open with writable=true.
-    pub fn wake(&mut self) -> io::Result<()> {
+    pub fn wake(&mut self) -> io::Result<StatusResponse> {
         // Always send the 0x0D write: it is the keepalive that stops the
         // device USB-suspending between polls. The payload echoes the
         // standby mode the device itself just reported, so keepalive
@@ -153,9 +159,13 @@ impl Session {
         );
         self.input.write_all(&padded)?;
         self.input.flush()?;
-        // Give firmware time to process
-        std::thread::sleep(Duration::from_millis(50));
-        Ok(())
+        // A just-woken device needs a moment to process the wake write;
+        // an already-awake device (it just answered the status read
+        // above) answers the next command immediately.
+        if !before.connected {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(before)
     }
 
     pub fn status(&mut self) -> StatusResponse {
@@ -187,11 +197,24 @@ impl Session {
 
     /// Send reports and require a positive ACK for each command.
     pub fn execute_reports(&mut self, reports: &[Report]) -> io::Result<()> {
+        self.execute_reports_with_ack_timeout(reports, STATUS_TIMEOUT)
+    }
+
+    pub fn execute_reports_with_ack_timeout(
+        &mut self,
+        reports: &[Report],
+        ack_timeout: Duration,
+    ) -> io::Result<()> {
         for report in reports {
             self.input.write_all(&report.bytes)?;
             self.input.flush()?;
             thread::sleep(Duration::from_millis(5));
-            wait_for_ack(&mut self.input, self.device.transport(), report.command(self.device.transport()))?;
+            wait_for_ack_timeout(
+                &mut self.input,
+                self.device.transport(),
+                report.command(self.device.transport()),
+                ack_timeout,
+            )?;
         }
         Ok(())
     }
@@ -202,7 +225,7 @@ impl Session {
             self.input.write_all(&report.bytes)?;
             self.input.flush()?;
             thread::sleep(Duration::from_millis(5));
-            wait_for_ack(&mut self.input, Transport::Usb, report.bytes[3])?;
+            wait_for_ack_timeout(&mut self.input, Transport::Usb, report.bytes[3], RGB_ACK_TIMEOUT)?;
         }
         Ok(())
     }
@@ -232,6 +255,7 @@ fn ack_is_positive(command: u8, payload: &[u8]) -> bool {
     payload == [1] || (command == 0x23 && payload == [3])
 }
 
+#[cfg(test)]
 fn wait_for_ack(input: &mut impl Read, transport: Transport, command: u8) -> io::Result<()> {
     wait_for_ack_timeout(input, transport, command, STATUS_TIMEOUT)
 }
@@ -357,16 +381,18 @@ enum CoolingBaseline {
 }
 
 fn cooling_baseline(status: &StatusResponse) -> Option<CoolingBaseline> {
-    if !status.connected
-        || status.current_rpm.unwrap_or(0) == 0
-        || status.target_rpm.unwrap_or(0) == 0
-    {
+    if !status.connected || status.current_rpm.unwrap_or(0) == 0 {
         return None;
     }
     if status.smart_mode == Some(true) {
+        // Smart carries no daemon target: the firmware curve chooses it,
+        // and the reported target can be zero before the first tick Set.
         return Some(CoolingBaseline::Smart);
     }
-    if status.fixed_gear && status.smart_mode == Some(false) {
+    if status.fixed_gear
+        && status.smart_mode == Some(false)
+        && status.target_rpm.unwrap_or(0) > 0
+    {
         return Some(CoolingBaseline::FixedGear {
             gear_index: status.gear_index,
             target_rpm: status.target_rpm.unwrap_or(0),
@@ -449,8 +475,15 @@ fn prepare_command_session() -> Result<(Session, StatusResponse), String> {
     let devices = device::discover().map_err(|error| error.to_string())?;
     let device = devices.first().cloned().ok_or_else(|| "no device yet".to_string())?;
     let mut session = Session::open_writable(device).map_err(|error| error.to_string())?;
-    session.wake().map_err(|error| error.to_string())?;
-    let before = session.status();
+    let wake_status = session.wake().map_err(|error| error.to_string())?;
+    // Wake already read the status to echo the standby mode; reuse it as
+    // the pre-command snapshot when the device was already awake instead
+    // of paying a second bounded wait for the same report.
+    let before = if wake_status.connected {
+        wake_status
+    } else {
+        session.status()
+    };
     if !before.connected {
         return Err("device did not return status after wake".to_string());
     }
@@ -556,8 +589,26 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError
         let reports = plans.for_transport(device.transport()).map_err(RgbError::NotSent)?;
         let mut session =
             Session::open_writable(device).map_err(|error| RgbError::NotSent(error.to_string()))?;
-        session.wake().map_err(|error| RgbError::NotSent(error.to_string()))?;
-        let before = session.status();
+        let wake_status = session
+            .wake()
+            .map_err(|error| RgbError::NotSent(error.to_string()))?;
+        // Reuse wake's own status read as the cooling baseline when the
+        // device was already awake; only a just-woken device needs a
+        // fresh post-wake snapshot. A lighting write can leave the
+        // firmware reporting a transient RPM dip for a few hundred
+        // milliseconds, so a missing baseline is retried with fresh
+        // reads (never writes) before refusing the mutation.
+        let mut before = if wake_status.connected {
+            wake_status
+        } else {
+            session.status()
+        };
+        let mut attempts = 0;
+        while cooling_baseline(&before).is_none() && attempts < 4 {
+            attempts += 1;
+            std::thread::sleep(Duration::from_millis(120));
+            before = session.status();
+        }
         let baseline = cooling_baseline(&before).ok_or_else(|| {
             RgbError::NotSent("cooling state must be confirmed before RGB mutation".into())
         })?;
@@ -566,14 +617,36 @@ pub fn execute_set_rgb_effect(preset: Preset) -> Result<StatusResponse, RgbError
         // power separately from the effect config. The cooling baseline
         // check afterwards restores the mode if this write flips it.
         let power = crate::command::encode_set_rgb_power(session.device.transport(), true);
-        session
-            .execute_reports(&power)
-            .map_err(|error| RgbError::Failed(error.to_string()))?;
-        // Every report requires a positive ACK. Any failure returns without replay;
-        // the Owner marks the outcome uncertain and gates later mutations.
-        session
-            .execute_rgb_usb_reports(reports)
-            .map_err(|error| RgbError::Failed(error.to_string()))?;
+        // Every report requires a positive ACK. Any failure returns without replay.
+        let mut upload = session.execute_reports_with_ack_timeout(&power, RGB_ACK_TIMEOUT);
+        if upload.is_err() {
+            // Power-on is idempotent: when the firmware is busy (just
+            // after a gear commit or a previous upload) its ACK can
+            // outlast the timeout even though the write landed. One
+            // retry after a short pause usually lands; cooling is
+            // still verified against the baseline below either way.
+            std::thread::sleep(Duration::from_millis(300));
+            upload = session.execute_reports_with_ack_timeout(&power, RGB_ACK_TIMEOUT);
+        }
+        if upload.is_ok() {
+            upload = session.execute_rgb_usb_reports(reports);
+        }
+        if let Err(error) = upload {
+            // A lost ACK (e.g. firmware still busy committing the previous
+            // upload during rapid preset changes) only endangers cooling
+            // if the mode actually flipped. Verify against the baseline —
+            // restoring it if needed: cooling confirmed unchanged means
+            // the lighting outcome is uncertain but Host Auto and the
+            // Owner gate stay intact; only an unconfirmed cooling state
+            // is a hard failure that poisons the Owner.
+            let after = session.status();
+            return match preserve_cooling(&mut session, baseline, after) {
+                Ok(_) => Err(RgbError::NotSent(format!(
+                    "RGB upload failed ({error}) but cooling mode confirmed unchanged"
+                ))),
+                Err(_) => Err(RgbError::Failed(error.to_string())),
+            };
+        }
         let after = session.status();
         preserve_cooling(&mut session, baseline, after).map_err(RgbError::Failed)
     })
@@ -607,7 +680,7 @@ pub fn query_strip_power() -> Option<bool> {
     let devices = device::discover().ok()?;
     let device = devices.first()?.clone();
     let mut session = Session::open_writable(device).ok()?;
-    session.wake().ok()?;
+    let _ = session.wake().ok()?;
     session.query_rgb_power().ok()
 }
 
@@ -647,10 +720,18 @@ pub fn wake_and_status() -> StatusResponse {
         Ok(s) => s,
         Err(_) => return StatusResponse::disconnected(),
     };
-    if let Err(_) = session.wake() {
-        return StatusResponse::disconnected();
+    let wake_status = match session.wake() {
+        Ok(status) => status,
+        Err(_) => return StatusResponse::disconnected(),
+    };
+    // The 0x0D keepalive does not change fan fields: when the device was
+    // already awake, the status wake read is the current snapshot and a
+    // second bounded read would only wait for the same report again.
+    if wake_status.connected {
+        wake_status
+    } else {
+        session.status()
     }
-    session.status()
 }
 
 #[cfg(test)]
@@ -769,6 +850,11 @@ mod tests {
         status.smart_mode = Some(true);
         status.fixed_gear = false;
         assert_eq!(cooling_baseline(&status), Some(CoolingBaseline::Smart));
+        // Smart carries no daemon target: a zero reported target (before
+        // the first tick Set) must not refuse the baseline.
+        status.target_rpm = Some(0);
+        assert_eq!(cooling_baseline(&status), Some(CoolingBaseline::Smart));
+        status.target_rpm = Some(2400);
         status.smart_mode = Some(false);
         assert_eq!(cooling_baseline(&status), None);
         status.smart_mode = Some(true);

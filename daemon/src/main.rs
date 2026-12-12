@@ -17,7 +17,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 use flydigi_bs2pro_linux_daemon::command::Gear;
@@ -28,12 +28,30 @@ use flydigi_bs2pro_linux_daemon::operations::{
 use flydigi_bs2pro_linux_daemon::rgb_presets::{Effect, Preset, Rgb};
 use flydigi_bs2pro_linux_daemon::session::{
     execute_set_gear, execute_set_manual, execute_set_rgb_effect, execute_set_rgb_power,
-    execute_set_standby, query_strip_power, wake_and_status, StatusResponse,
+    execute_set_standby, query_strip_power, wake_and_status, RgbError, StatusResponse,
 };
 
 const SOCKET_NAME: &str = "flydigi-bs2pro-linux.sock";
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(3);
 const RGB_EFFECT_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Last hardware status snapshot served without a fresh HID round trip.
+/// The Auto tick refreshes it every second; a status poll inside this
+/// window reuses it instead of occupying the Owner for another wake +
+/// report wait (~400 ms), which is what delayed preset taps queued
+/// behind GUI polling.
+const STATUS_CACHE_TTL: Duration = Duration::from_millis(900);
+/// Minimum gap between RGB uploads. After an effect commit the firmware
+/// stays busy for over a second (late first ACKs, transient RPM dips),
+/// so a tap inside that window waits out the remainder in the Owner
+/// instead of failing its first ACK.
+const RGB_UPLOAD_SPACING: Duration = Duration::from_millis(2000);
+
+fn rgb_upload_spacing_wait(last: Option<Instant>, now: Instant) -> Duration {
+    match last {
+        Some(at) => RGB_UPLOAD_SPACING.saturating_sub(now.saturating_duration_since(at)),
+        None => Duration::ZERO,
+    }
+}
 
 fn auto_state_path() -> PathBuf {
     let base = env::var_os("XDG_CONFIG_HOME")
@@ -72,6 +90,11 @@ struct HardwareBackend {
     /// Serialized curve policy the controller last ticked with; a change
     /// resets the controller so the new curve applies immediately.
     active_policy: Option<String>,
+    /// Last hardware status snapshot and when it was taken; see
+    /// STATUS_CACHE_TTL. Written only on the Owner actor thread.
+    last_status: Option<(StatusResponse, Instant)>,
+    /// When the last RGB upload finished; see RGB_UPLOAD_SPACING.
+    last_rgb_upload: Option<Instant>,
 }
 
 fn cooling_recovery_confirmed(status: &StatusResponse, rpm: u16) -> bool {
@@ -130,6 +153,28 @@ impl HardwareBackend {
             controller: ControllerState::default(),
             strip_on: None,
             active_policy: None,
+            last_status: None,
+            last_rgb_upload: None,
+        }
+    }
+
+    fn cached_status(&self, ttl: Duration) -> Option<StatusResponse> {
+        let (status, taken_at) = self.last_status.as_ref()?;
+        if status.connected && taken_at.elapsed() < ttl {
+            Some(status.clone())
+        } else {
+            None
+        }
+    }
+
+    fn remember_status(&mut self, status: &StatusResponse) {
+        self.last_status = Some((status.clone(), Instant::now()));
+    }
+
+    fn wait_rgb_upload_spacing(&self) {
+        let wait = rgb_upload_spacing_wait(self.last_rgb_upload, Instant::now());
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
         }
     }
 
@@ -181,7 +226,9 @@ impl Backend for HardwareBackend {
         let failed = |error: String| ExecuteError::Failed(error);
         let status = match operation {
             Operation::Status => {
-                let mut status = wake_and_status();
+                let mut status = self
+                    .cached_status(STATUS_CACHE_TTL)
+                    .unwrap_or_else(wake_and_status);
                 if self.strip_on.is_some() {
                     status.strip_on = self.strip_on;
                 }
@@ -203,13 +250,24 @@ impl Backend for HardwareBackend {
             // writes, then restores and verifies it if the firmware flipped
             // it. Pre-write refusals stay NotSent so Host Auto survives.
             Operation::RgbEffect(preset) => {
-                let status = execute_set_rgb_effect(preset).map_err(ExecuteError::from)?;
+                self.wait_rgb_upload_spacing();
+                let result = execute_set_rgb_effect(preset);
+                if result.is_ok()
+                    || result.as_ref().is_err_and(|error| {
+                        matches!(error, RgbError::NotSent(message) if message.starts_with("RGB upload failed"))
+                    })
+                {
+                    self.last_rgb_upload = Some(Instant::now());
+                }
+                let status = result.map_err(ExecuteError::from)?;
                 // The session powers the strip on before uploading.
                 self.strip_on = Some(true);
                 status
             }
             Operation::Rgb(enabled) => {
+                self.wait_rgb_upload_spacing();
                 let status = execute_set_rgb_power(enabled).map_err(ExecuteError::from)?;
+                self.last_rgb_upload = Some(Instant::now());
                 self.strip_on = status.strip_on;
                 status
             }
@@ -227,6 +285,7 @@ impl Backend for HardwareBackend {
                 ))
             }
         };
+        self.remember_status(&status);
         serde_json::to_string(&status).map_err(|error| failed(error.to_string()))
     }
 
@@ -243,6 +302,7 @@ impl Backend for HardwareBackend {
         let readings = flydigi_bs2pro_linux_daemon::sensors::read_all();
         let temperature = flydigi_bs2pro_linux_daemon::sensors::primary_temperature(&readings);
         let status = wake_and_status();
+        self.remember_status(&status);
         if !auto_tick_connection(&status) {
             return Ok(());
         }
@@ -259,6 +319,7 @@ impl Backend for HardwareBackend {
             if after.target_rpm != Some(rpm) || after.current_rpm.unwrap_or(0) == 0 {
                 return Err("Auto cooling target not confirmed".into());
             }
+            self.remember_status(&after);
         }
         Ok(())
     }
@@ -889,6 +950,7 @@ mod tests {
         handle_connection_with_features, policy_changed, rgb_cooling_confirmed,
         tick_cooling_confirmed, timeout_for_operation, Backend,
         DaemonError, Effect, ExecuteError, HardwareBackend, Operation, Owner, Preset, Rgb,
+        RGB_UPLOAD_SPACING, STATUS_CACHE_TTL, rgb_upload_spacing_wait,
     };
     use flydigi_bs2pro_linux_daemon::session::StatusResponse;
     use std::fs;
@@ -1421,6 +1483,40 @@ mod tests {
         status.target_rpm = Some(1400);
         status.connected = false;
         assert!(!tick_cooling_confirmed(&status));
+    }
+
+    #[test]
+    fn status_cache_serves_fresh_snapshot_and_expires() {
+        let mut backend = HardwareBackend::new(false);
+        assert!(backend.cached_status(STATUS_CACHE_TTL).is_none());
+        let mut status = StatusResponse::disconnected();
+        status.connected = true;
+        backend.remember_status(&status);
+        assert!(backend.cached_status(STATUS_CACHE_TTL).is_some());
+        // A disconnected snapshot must never be served as fresh.
+        let disconnected = StatusResponse::disconnected();
+        backend.remember_status(&disconnected);
+        assert!(backend.cached_status(STATUS_CACHE_TTL).is_none());
+        // Expired snapshots are not served either.
+        backend.last_status = Some((
+            status,
+            std::time::Instant::now() - Duration::from_secs(2),
+        ));
+        assert!(backend.cached_status(STATUS_CACHE_TTL).is_none());
+    }
+
+    #[test]
+    fn rgb_upload_spacing_waits_only_inside_the_busy_window() {
+        let now = std::time::Instant::now();
+        assert_eq!(rgb_upload_spacing_wait(None, now), Duration::ZERO);
+        assert_eq!(
+            rgb_upload_spacing_wait(Some(now), now),
+            RGB_UPLOAD_SPACING
+        );
+        assert_eq!(
+            rgb_upload_spacing_wait(Some(now), now + Duration::from_secs(3)),
+            Duration::ZERO
+        );
     }
 
     #[test]

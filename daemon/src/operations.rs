@@ -183,7 +183,11 @@ fn run<B: Backend>(
             matches!(
                 message,
                 Message::Request(Request {
-                    operation: Operation::Manual(_) | Operation::Gear(_, _) | Operation::Recover,
+                    operation: Operation::Manual(_)
+                        | Operation::Gear(_, _)
+                        | Operation::Recover
+                        | Operation::Rgb(_)
+                        | Operation::RgbEffect(_),
                     ..
                 })
             )
@@ -607,6 +611,55 @@ mod tests {
                 .iter()
                 .any(|e| e == "tick"),
             "Auto tick preceded queued manual: {events:?}"
+        );
+    }
+    #[test]
+    fn queued_rgb_effect_precedes_overdue_auto_tick() {
+        let mut f = Fake::new();
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        f.gate = Some((
+            started_tx,
+            Arc::new(Mutex::new(release_rx)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ));
+        let o = Arc::new(Owner::start(f.clone(), 8, Duration::from_millis(20)));
+        submit(&o, Operation::Automatic).unwrap();
+        let status = {
+            let o = o.clone();
+            thread::spawn(move || submit(&o, Operation::Status))
+        };
+        assert!(started_rx.recv_timeout(Duration::from_secs(1)).is_ok());
+        let effect = {
+            let o = o.clone();
+            thread::spawn(move || {
+                o.try_submit(
+                    Operation::RgbEffect(crate::rgb_presets::Preset {
+                        effect: crate::rgb_presets::Effect::Rainbow,
+                        brightness: 50,
+                        speed: 500,
+                        led_count: 6,
+                        colors: vec![],
+                    }),
+                    Duration::from_secs(10),
+                )
+            })
+        };
+        thread::sleep(Duration::from_millis(40));
+        release_tx.send(()).unwrap();
+        status.join().unwrap().unwrap();
+        effect.join().unwrap().unwrap();
+        let events = f.events();
+        let end_status = events.iter().position(|e| e == "end:Status").unwrap();
+        let begin_effect = events
+            .iter()
+            .position(|e| e.contains("begin:RgbEffect"))
+            .unwrap();
+        assert!(
+            !events[end_status + 1..begin_effect]
+                .iter()
+                .any(|e| e == "tick"),
+            "Auto tick preceded queued RGB effect: {events:?}"
         );
     }
     #[test]
