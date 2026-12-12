@@ -73,17 +73,18 @@ pub fn plan_rgb_effect(transport: Transport, data: &[u8]) -> Result<Vec<Report>,
     if data.len() != 186 {
         return Err(RgbPlanError::WrongBufferLength);
     }
-    if transport != Transport::Usb {
-        return Err(RgbPlanError::UnsupportedTransport);
-    }
-    let mut reports = vec![encode_rgb_usb(0x41, &[])];
+    let encode = |command: u8, payload: &[u8]| match transport {
+        Transport::Usb => encode_rgb_usb(command, payload),
+        Transport::Bluetooth => encode_rgb_bt(command, payload),
+    };
+    let mut reports = vec![encode(0x41, &[])];
     for (chunk, bytes) in data.chunks(10).enumerate() {
         let mut payload = Vec::with_capacity(bytes.len() + 1);
         payload.push(chunk as u8);
         payload.extend_from_slice(bytes);
-        reports.push(encode_rgb_usb(0x47, &payload));
+        reports.push(encode(0x47, &payload));
     }
-    reports.push(encode_rgb_usb(0x43, &[]));
+    reports.push(encode(0x43, &[]));
     Ok(reports)
 }
 
@@ -91,8 +92,6 @@ pub fn plan_rgb_effect(transport: Transport, data: &[u8]) -> Result<Vec<Report>,
 pub enum RgbPlanError {
     #[error("RGB effect buffer must be exactly 186 bytes")]
     WrongBufferLength,
-    #[error("experimental RGB effect upload requires USB; Bluetooth framing is unverified")]
-    UnsupportedTransport,
 }
 
 /// Toggle the six-LED side strip. Firmware command 0x46 accepts only 0/1.
@@ -156,6 +155,23 @@ fn encode_rgb_usb(command: u8, payload: &[u8]) -> Report {
         .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
     bytes.push(checksum);
     bytes.resize(32, 0);
+    Report { bytes }
+}
+
+/// Bluetooth RGB reports use the same generic BT framing as the proven
+/// cooling commands (0x02 prefix, 25-byte report): the official SDK's
+/// RGB factory builds transport-agnostic Prepare/Send/Complete
+/// commands, and the transport layer applies this framing.
+fn encode_rgb_bt(command: u8, payload: &[u8]) -> Report {
+    let mut frame = vec![0x5a, 0xa5, command, (payload.len() + 2) as u8];
+    frame.extend_from_slice(payload);
+    let checksum = frame[2..]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    frame.push(checksum);
+    let mut bytes = vec![0x02];
+    bytes.extend_from_slice(&frame);
+    bytes.resize(25, 0);
     Report { bytes }
 }
 
@@ -233,10 +249,30 @@ mod tests {
             plan_rgb_effect(Transport::Usb, &[0; 185]),
             Err(RgbPlanError::WrongBufferLength)
         );
-        assert_eq!(
-            plan_rgb_effect(Transport::Bluetooth, &[0; 186]),
-            Err(RgbPlanError::UnsupportedTransport)
-        );
+    }
+
+    #[test]
+    fn rgb_bluetooth_reports_use_generic_bt_framing() {
+        let reports = plan_rgb_effect(Transport::Bluetooth, &[0x7a; 186]).unwrap();
+        assert_eq!(reports.len(), 21);
+        assert!(reports.iter().all(|report| report.bytes.len() == 25));
+        let mut prepare = vec![0; 25];
+        prepare[..6].copy_from_slice(&[0x02, 0x5a, 0xa5, 0x41, 2, 0x43]);
+        assert_eq!(reports[0].bytes, prepare);
+        let mut first = vec![0; 25];
+        first[..6].copy_from_slice(&[0x02, 0x5a, 0xa5, 0x47, 13, 0]);
+        first[6..16].copy_from_slice(&[0x7a; 10]);
+        first[16] = 0x18;
+        assert_eq!(reports[1].bytes, first);
+        let mut last = vec![0; 25];
+        last[..6].copy_from_slice(&[0x02, 0x5a, 0xa5, 0x47, 9, 18]);
+        last[6..12].copy_from_slice(&[0x7a; 6]);
+        last[12] = 0x3e;
+        assert_eq!(reports[19].bytes, last);
+        let mut complete = vec![0; 25];
+        complete[..6].copy_from_slice(&[0x02, 0x5a, 0xa5, 0x43, 2, 0x45]);
+        assert_eq!(reports[20].bytes, complete);
+        assert!(reports[1..20].iter().all(|report| report.bytes[3] == 0x47));
     }
 
     #[test]
