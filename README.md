@@ -126,7 +126,7 @@ Observed with a real BS2 Pro (owner-tested): notebook USB supply caps at 2700 RP
 
 ## Performance & security
 
-Locally measured on the development machine: the daemon idles at ~2 MB PSS with negligible CPU (one tick per second). The GUI is a Qt/QML desktop baseline (~100 MB PSS in a Wayland session, ~50 MB offscreen; ~0 % CPU idle). The GUI talks only to the daemon socket; the daemon is the security boundary for the device. Device access is granted through the session-scoped `uaccess` udev rule — no world-writable device nodes, no system services installed by the AppImage or installer.
+Locally measured on the development machine: the daemon idles at ~2 MB PSS with negligible CPU (one tick per second). The GUI is a Qt/QML desktop baseline (~100 MB PSS in a Wayland session, ~50 MB offscreen; ~0 % CPU idle). The GUI talks only to the daemon socket; the daemon is the security boundary for the device. Device access is granted through the session-scoped `uaccess` udev rule — no world-writable device nodes, no system services installed by the AppImage or installer. Release artifacts ship with `SHA256SUMS`; when the maintainer enables minisign signing (secret `MINISIGN_SECRET_KEY`), `.minisig` signatures appear next to the assets and verify with the public key published as `minisign.pub`.
 
 ## Troubleshooting
 

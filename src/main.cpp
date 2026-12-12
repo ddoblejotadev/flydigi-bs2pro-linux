@@ -20,6 +20,9 @@ int main(int argc, char *argv[])
 
     QApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("flydigi-bs2pro-linux"));
+#ifdef FLYDIGI_APP_VERSION
+    QCoreApplication::setApplicationVersion(QStringLiteral(FLYDIGI_APP_VERSION));
+#endif
     QGuiApplication::setApplicationDisplayName(QStringLiteral("Space Station"));
     QGuiApplication::setOrganizationName(QStringLiteral("flydigi-bs2pro-linux"));
     QGuiApplication::setDesktopFileName(QStringLiteral("flydigi-bs2pro-linux"));

@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QLocalSocket>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
@@ -53,6 +54,9 @@ class Backend : public QObject
     Q_PROPERTY(QVariantList curves READ curves NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
     Q_PROPERTY(QVariantList savedCustomCurve READ savedCustomCurve NOTIFY changed)
+    Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY changed)
+    Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY changed)
+    Q_PROPERTY(QString releaseUrl READ releaseUrl NOTIFY changed)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -100,10 +104,19 @@ public:
     QVariantList demands() const { return m_demands; }
     QString problem() const { return m_problem; }
     QVariantList savedCustomCurve() const;
+    bool updateAvailable() const { return m_updateAvailable; }
+    QString latestVersion() const { return m_latestVersion; }
+    QString releaseUrl() const { return m_releaseUrl; }
+    /// True when `latest` is a strictly newer dotted version than `current`.
+    Q_INVOKABLE bool isVersionNewer(const QString &latest, const QString &current) const;
 
 public slots:
     /// Ask the daemon for everything a fresh window needs.
     void refreshAll();
+
+    /// Best-effort check for a newer release; failures are silent and
+    /// never surface as a problem banner.
+    void checkForUpdates();
 
     /// Hold a speed by hand. Zero is a stop, not "release".
     void holdSpeed(int rpm);
@@ -188,6 +201,7 @@ private:
     void pushLighting();
     void saveGuiState() const;
     void sendLighting();
+    void onUpdateReplyFinished();
     void fail(const QString &message);
     void readLines(QLocalSocket *socket, QByteArray &buffer);
 
@@ -235,4 +249,9 @@ private:
     QVariantList m_gears;
     QVariantList m_demands;
     QString m_problem;
+    bool m_updateAvailable = false;
+    QString m_latestVersion;
+    QString m_releaseUrl;
+    QNetworkAccessManager m_network;
+    QNetworkReply *m_updateReply = nullptr;
 };

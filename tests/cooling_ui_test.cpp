@@ -90,6 +90,18 @@ private:
         QTest::mouseClick(view.get(), Qt::LeftButton, Qt::NoModifier, position);
     }
 
+    void deviceHelpHintFollowsConnectionState()
+    {
+        auto *hint = item("deviceHelpHint");
+        QVERIFY(hint);
+        QTRY_VERIFY(hint->isVisible());
+        auto *pill = item("updateAvailablePill");
+        QVERIFY(pill);
+        QVERIFY(!pill->isVisible());
+        report({{"reply", "status"}, {"connected", true}, {"smart_mode", true}});
+        QTRY_VERIFY(!hint->isVisible());
+    }
+
     void openDraft()
     {
         report({{"reply", "status"}, {"connected", true}, {"smart_mode", true},

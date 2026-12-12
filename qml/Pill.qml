@@ -8,6 +8,9 @@ Rectangle {
     property string label: ""
     property color tone: Theme.muted
     property bool filled: false
+    property bool clickable: false
+
+    signal clicked()
 
     implicitWidth: content.implicitWidth + 22
     implicitHeight: 26
@@ -25,5 +28,12 @@ Rectangle {
         font.pixelSize: 13
         font.weight: Font.Medium
         font.letterSpacing: 0.6
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        enabled: pill.clickable
+        cursorShape: pill.clickable ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: pill.clicked()
     }
 }

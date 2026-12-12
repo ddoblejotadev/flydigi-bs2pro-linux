@@ -12,6 +12,9 @@
 #include <QPair>
 #include <QSet>
 #include <QStandardPaths>
+#include <QCoreApplication>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <algorithm>
 #include <cmath>
 
@@ -54,6 +57,31 @@ QString guiStatePath()
 {
     return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
         + QStringLiteral("/gui-state.json");
+}
+
+bool versionGreater(const QString &latest, const QString &current)
+{
+    auto parts = [](QString text) {
+        if (text.startsWith(QLatin1Char('v')))
+            text.remove(0, 1);
+        QList<int> values;
+        for (const QString &segment : text.split(QLatin1Char('.'))) {
+            bool ok = false;
+            const int value = segment.toInt(&ok);
+            values.append(ok ? value : 0);
+        }
+        return values;
+    };
+    const QList<int> latestParts = parts(latest);
+    const QList<int> currentParts = parts(current);
+    const int count = qMax(latestParts.size(), currentParts.size());
+    for (int i = 0; i < count; ++i) {
+        const int latestValue = i < latestParts.size() ? latestParts.at(i) : 0;
+        const int currentValue = i < currentParts.size() ? currentParts.at(i) : 0;
+        if (latestValue != currentValue)
+            return latestValue > currentValue;
+    }
+    return false;
 }
 
 bool isKnownPresetEffect(const QString &effect)
@@ -323,6 +351,52 @@ void Backend::start()
     tryConnect();
     m_reconnect.start();
     m_statusTimer.start();
+    checkForUpdates();
+}
+
+bool Backend::isVersionNewer(const QString &latest, const QString &current) const
+{
+    return versionGreater(latest, current);
+}
+
+void Backend::checkForUpdates()
+{
+    if (m_updateReply || QStandardPaths::isTestModeEnabled()
+        || qEnvironmentVariableIsSet("FLYDIGI_DISABLE_UPDATE_CHECK"))
+        return;
+    QNetworkRequest request{
+        QStringLiteral("https://api.github.com/repos/ddoblejotadev/flydigi-bs2pro-linux/releases/latest")};
+    request.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("flydigi-bs2pro-linux/%1")
+                          .arg(QCoreApplication::applicationVersion()));
+    m_updateReply = m_network.get(request);
+    connect(m_updateReply, &QNetworkReply::finished, this, &Backend::onUpdateReplyFinished);
+}
+
+void Backend::onUpdateReplyFinished()
+{
+    auto *reply = m_updateReply;
+    m_updateReply = nullptr;
+    if (!reply)
+        return;
+    reply->deleteLater();
+    if (reply->error() != QNetworkReply::NoError) {
+        qInfo().noquote() << "Update check failed:" << reply->errorString();
+        return;
+    }
+    QJsonParseError error{};
+    const QJsonDocument document = QJsonDocument::fromJson(reply->readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject())
+        return;
+    const QJsonObject release = document.object();
+    const QString tag = release.value(QStringLiteral("tag_name")).toString();
+    const QString current = QCoreApplication::applicationVersion();
+    if (tag.isEmpty() || current.isEmpty() || !isVersionNewer(tag, current))
+        return;
+    m_latestVersion = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
+    m_releaseUrl = release.value(QStringLiteral("html_url")).toString();
+    m_updateAvailable = true;
+    emit changed();
 }
 
 void Backend::tryConnect()

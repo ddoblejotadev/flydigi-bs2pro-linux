@@ -334,6 +334,18 @@ private slots:
         QVERIFY(backend->problem().isEmpty());
     }
 
+    void versionComparisonForUpdateCheck()
+    {
+        QVERIFY(backend->isVersionNewer(QStringLiteral("0.1.31"), QStringLiteral("0.1.30")));
+        QVERIFY(backend->isVersionNewer(QStringLiteral("v0.2.0"), QStringLiteral("0.1.30")));
+        QVERIFY(backend->isVersionNewer(QStringLiteral("1.0"), QStringLiteral("0.9.9")));
+        QVERIFY(!backend->isVersionNewer(QStringLiteral("0.1.30"), QStringLiteral("0.1.30")));
+        QVERIFY(!backend->isVersionNewer(QStringLiteral("0.1.29"), QStringLiteral("0.1.30")));
+        QVERIFY(!backend->isVersionNewer(QStringLiteral("abc"), QStringLiteral("0.1.30")));
+        QVERIFY(!backend->updateAvailable());
+        QVERIFY(backend->latestVersion().isEmpty());
+    }
+
     void customCurveDisconnected()
     {
         // A fresh Backend never starts and cannot contact the real daemon.
