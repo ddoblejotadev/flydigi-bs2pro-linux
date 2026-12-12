@@ -91,10 +91,14 @@ jobs:
       # the repo root), artifacts get .minisig signatures next to them.
       # Without the secret this step is skipped and nothing changes.
       - name: Sign release artifacts (optional)
-        if: ${{ secrets.MINISIGN_SECRET_KEY != '' }}
         env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "MINISIGN_SECRET_KEY not configured; skipping signing."
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y minisign
           printf '%s' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
@@ -116,7 +120,12 @@ jobs:
             dist/*SHA256SUMS
 
       - name: Upload signatures (optional)
-        if: ${{ secrets.MINISIGN_SECRET_KEY != '' }}
         env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$VERSION" dist/*.minisig --clobber
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "Signing not configured; no signatures to upload."
+            exit 0
+          fi
+          gh release upload "$VERSION" dist/*.minisig --clobber
