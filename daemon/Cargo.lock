@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "flydigi-bs2pro-linux-daemon"
-version = "0.1.27"
+version = "0.1.33"
 dependencies = [
  "serde",
  "serde_json",
