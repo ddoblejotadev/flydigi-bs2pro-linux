@@ -648,7 +648,7 @@ fn handle_connection_with_features(
                 Ok(_) => {
                     write_json(
                         &mut stream,
-                        &serde_json::json!({"reply":"ok","readback_confirmed":true,"smart_mode":true,"host_auto":true,"policy_source":"community-thrm-provisional"}),
+                        &serde_json::json!({"reply":"ok","readback_confirmed":true,"smart_mode":true,"host_auto":true,"policy_source":flydigi_bs2pro_linux_daemon::curve::COMMUNITY_SOURCE}),
                     )?;
                 }
                 Err(message) => write_json(

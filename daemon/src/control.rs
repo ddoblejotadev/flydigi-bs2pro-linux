@@ -55,7 +55,7 @@ mod tests {
     fn small_temperature_changes_hold() {
         let mut state = ControllerState::default();
         let policy = community_default("performance");
-        assert_eq!(decide(&mut state, &policy, Some(60), 4000), Decision::Set(2300));
+        assert_eq!(decide(&mut state, &policy, Some(60), 4000), Decision::Set(2600));
         assert_eq!(decide(&mut state, &policy, Some(61), 4000), Decision::Hold);
     }
 }

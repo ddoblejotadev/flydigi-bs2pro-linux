@@ -78,7 +78,7 @@ cmake --install build --prefix "$HOME/.local"
 
 ### Cooling
 
-- **AUTO (Smart Speed)** drives the fan from the CPU Package temperature reported by hwmon, using one of three curves — **Quiet** (later, lower, quieter), **Performance** (earlier, fuller), or **Custom** (your own 8-point curve, 30–100 °C, supply-aware). The curves are provisional community curves (`community-thrm-provisional`), not a claim of exact Windows parity.
+- **AUTO (Smart Speed)** drives the fan from the CPU Package temperature reported by hwmon, using one of three curves — **Quiet** (later, lower, quieter), **Performance** (earlier, fuller), or **Custom** (your own 8-point curve, 30–100 °C, supply-aware). The v2 curves are tuned to balance around 45 °C (Performance) / 50 °C (Quiet) under light load instead of the previous ~52 °C. Saved Quiet/Performance curves from earlier builds are regenerated on load; Custom curves are preserved. The curves are provisional community curves (`community-thrm-provisional-v2`), not a claim of exact Windows parity.
 - **Manual gears** are the cooler's four stored gears with three fixed levels each:
 
   | Gear | Levels (RPM) |
