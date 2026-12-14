@@ -128,4 +128,4 @@ jobs:
             echo "Signing not configured; no signatures to upload."
             exit 0
           fi
-          gh release upload "$VERSION" dist/*.minisig --clobber
+          gh release upload "v$VERSION" dist/*.minisig --clobber

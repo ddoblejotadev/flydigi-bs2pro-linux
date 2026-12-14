@@ -43,3 +43,4 @@ Repository feature: close the pending local work, make the project installable o
 ## Risk
 
 Risk: item 5 (release, packaging, and installation touch delivery and system integration). Hardware readback was re-verified over USB on 2026-12-06 with the installed `v0.1.27`.
+- L18 — 2026-12-14 status update: superseded by releases v0.1.28–v0.1.32 and PR #41 (curve retune v2). Remaining open work is tracked in project-completion.md.

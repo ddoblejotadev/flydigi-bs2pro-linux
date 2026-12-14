@@ -56,7 +56,7 @@ Download the `.deb` from [Releases](https://github.com/ddoblejotadev/flydigi-bs2
 
 ### Arch Linux
 
-A local `PKGBUILD` lives in `packaging/arch/` (validated with `makepkg`; not published to the AUR yet):
+A local `PKGBUILD` lives in `packaging/arch/` (validated with `makepkg`; publication to the AUR is pending the maintainer's AUR account key):
 
 ```sh
 cd packaging/arch && makepkg -si
@@ -122,11 +122,11 @@ flowchart LR
 
 ## Hardware verification
 
-Observed with a real BS2 Pro (owner-tested): notebook USB supply caps at 2700 RPM; fast-charger/Bluetooth allows up to 4000 RPM; strip on/off cycles preserve AUTO with readback after each toggle; RGB presets animate visibly over USB and preserve the fan mode; full power-cycles reconnect and restore AUTO, curve, and lighting state. A reusable check lives at `tests/hardware_acceptance.py --confirm-hardware` (it changes cooler state — run it with exactly one daemon). Exact vendor curve values from the Windows app are not claimed as verified, and tachometer readings can briefly overshoot the target while settling.
+Observed with a real BS2 Pro (owner-tested): notebook USB supply caps at 2700 RPM; fast-charger/Bluetooth allows up to 4000 RPM; strip on/off cycles preserve AUTO with readback after each toggle; RGB presets animate visibly over USB and preserve the fan mode; full power-cycles reconnect and restore AUTO, curve, and lighting state. A reusable check lives at `tests/hardware_acceptance.py --confirm-hardware` (it changes cooler state — run it with exactly one daemon). Exact vendor curve values from the Windows app are not claimed as verified, and tachometer readings can briefly overshoot the target while settling. BS3 and BS3 Pro are recognized during device discovery but remain unverified: no owner hardware has been tested, so cooling and lighting behavior on those models is not claimed.
 
 ## Performance & security
 
-Locally measured on the development machine: the daemon idles at ~2 MB PSS with negligible CPU (one tick per second). The GUI is a Qt/QML desktop baseline (~100 MB PSS in a Wayland session, ~50 MB offscreen; ~0 % CPU idle). The GUI talks only to the daemon socket; the daemon is the security boundary for the device. Device access is granted through the session-scoped `uaccess` udev rule — no world-writable device nodes, no system services installed by the AppImage or installer. Release artifacts ship with `SHA256SUMS`; when the maintainer enables minisign signing (secret `MINISIGN_SECRET_KEY`), `.minisig` signatures appear next to the assets and verify with the public key published as `minisign.pub`.
+Locally measured on the development machine: the daemon idles at ~2 MB PSS with negligible CPU (one tick per second). The GUI is a Qt/QML desktop baseline (~100 MB PSS in a Wayland session, ~50 MB offscreen; ~0 % CPU idle). The GUI talks only to the daemon socket; the daemon is the security boundary for the device. Device access is granted through the session-scoped `uaccess` udev rule — no world-writable device nodes, no system services installed by the AppImage or installer. All release artifacts ship with `SHA256SUMS` and, since 0.1.33, minisign signatures (`.minisig` next to each asset) made with the key kept in GitHub secrets. Verify any asset against the public key in `minisign.pub` at the repo root, e.g. `minisign -V -p minisign.pub -m <asset>`.
 
 ## Troubleshooting
 
@@ -145,7 +145,7 @@ lsusb | grep -i 37d7
 cat /etc/udev/rules.d/70-flydigi-bs2pro-linux.rules
 ```
 
-**The AppImage does not start** — ensure it is executable (`chmod +x`), install `libfuse2` on minimal systems, or run it extracted: `./flydigi-bs2pro-linux-*.AppImage --appimage-extract-and-run`. Presets require a USB cable connection; over Bluetooth the lighting section explains why uploads are refused.
+**The AppImage does not start** — ensure it is executable (`chmod +x`), install `libfuse2` on minimal systems, or run it extracted: `./flydigi-bs2pro-linux-*.AppImage --appimage-extract-and-run`. RGB presets are experimental: uploads work over USB and Bluetooth (ACK-confirmed), with no pattern readback.
 
 **A control appears inactive** — the UI waits for daemon readback; a socket write alone is never treated as confirmation. If the daemon reports *“operation outcome unknown; cooling recovery required”*, do not repeat the timed-out command: a later status request attempts owner-serialized recovery, and selecting AUTO recovers directly. If recovery fails, stop using the controls and check the daemon log.
 

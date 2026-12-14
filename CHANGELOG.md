@@ -1,6 +1,59 @@
 # Changelog
 
-## Unreleased (planned 0.1.28)
+## [0.1.33] - 2026-12-14
+
+### Fixed
+
+- Retune the Quiet/Performance Auto curves (v2): both presets now reach the ~1900 RPM that previously balanced the cooler at 52 °C at 45 °C (Performance) / 50 °C (Quiet). Saved Quiet/Performance curves from older builds regenerate on load; Custom curves are preserved.
+- Fix the release signature upload to target the `v`-prefixed release tag.
+
+### Changed
+
+- Align the daemon crate version with the app version (0.1.33).
+- Release artifacts are minisign-signed; the public key is published as `minisign.pub`.
+
+## [0.1.32] - 2026-12-12
+
+### Added
+
+- In-app updater with verified downloads and an unattended restart prompt after updating.
+
+### Fixed
+
+- Guard optional release signing via the environment so forks without the secret stay green.
+
+## [0.1.31] - 2026-12-12
+
+### Added
+
+- In-app update notice and device help hint.
+- Optional minisign signing of release artifacts in the release workflow (key in GitHub secrets, public key in `minisign.pub`).
+
+### Fixed
+
+- Installer falls back to a direct release download when the GitHub API is unavailable.
+- Pin GitHub Actions to commit SHAs.
+
+## [0.1.30] - 2026-12-12
+
+### Added
+
+- Persistent HID session and daemon socket hardening in the daemon.
+
+## [0.1.29] - 2026-12-12
+
+### Added
+
+- RGB effect uploads over Bluetooth (daemon framing and GUI copy).
+
+## [0.1.28] - 2026-12-12
+
+### Added
+
+- RGB preset editor: HSV picker, named per-preset color sequences with live preview frames and card badges, official per-effect defaults, speed slider, and tap-to-apply presets.
+- Connect prompt (`packaging/connect/`): an event-driven udev trigger offers to launch the app when the cooler is plugged in or connects over Bluetooth.
+- The installer offers to install the udev device-permission rule.
+- Responsive three-column dashboard layout with compact density and a corrected gauge cell.
 
 ### Fixed
 
