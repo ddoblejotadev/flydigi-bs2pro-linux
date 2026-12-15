@@ -136,12 +136,14 @@ fn note_tick_result<B: Backend>(
 ) {
     match result {
         Ok(()) => *failures = 0,
-        Err(_) => {
+        Err(error) => {
             *failures += 1;
+            eprintln!("auto-tick failed ({}/{}): {error}", *failures, TICK_FAILURE_LIMIT);
             if *failures >= TICK_FAILURE_LIMIT {
                 *failures = 0;
                 *uncertain = true;
                 *auto = false;
+                eprintln!("auto-tick: failure bound reached; disabling Auto");
                 backend.auto_state_changed(false);
             }
         }

@@ -405,23 +405,47 @@ impl Backend for HardwareBackend {
             return Ok(());
         }
         let status = if !tick_cooling_confirmed(&status) {
-            self.recover_standard()?
+            eprintln!(
+                "auto-tick: cooling not confirmed (smart={:?} fixed={} target={:?} current={:?}); recovering to Standard gear",
+                status.smart_mode, status.fixed_gear, status.target_rpm, status.current_rpm
+            );
+            match self.recover_standard() {
+                Ok(recovered) => recovered,
+                Err(error) => {
+                    eprintln!("auto-tick: Standard recovery failed: {error}");
+                    return Err(error);
+                }
+            }
         } else {
             status
         };
+        if temperature.is_none() {
+            eprintln!("auto-tick: no host temperature reading; holding last target");
+        }
         let supply = status.supply_max_rpm.unwrap_or(4000);
         if let Decision::Set(rpm) =
             control::decide(&mut self.controller, &policy, temperature, supply)
         {
+            eprintln!("auto-tick: setting {rpm} rpm at {temperature:?}°C");
             let session = self.session_mut()?;
             let after = match execute_set_manual(session, rpm) {
                 Ok(after) => after,
                 Err(error) => {
                     self.session = None;
+                    // decide() already recorded this target; forget it so
+                    // the next tick retries the set instead of holding a
+                    // target the device never confirmed (fan decay in
+                    // smart mode while the host believes it is set).
+                    self.controller = ControllerState::default();
                     return Err(error);
                 }
             };
             if after.target_rpm != Some(rpm) || after.current_rpm.unwrap_or(0) == 0 {
+                eprintln!(
+                    "auto-tick: set not confirmed (target={:?} current={:?} wanted {rpm})",
+                    after.target_rpm, after.current_rpm
+                );
+                self.controller = ControllerState::default();
                 return Err("Auto cooling target not confirmed".into());
             }
             self.remember_status(&after);

@@ -5,6 +5,7 @@
 ### Fixed
 
 - Stop Auto from falling back to Manual on its own over USB: smart-mode status reports intermittently carry `target_rpm=0`, which the tick read as "not cooling" and answered with a Standard-gear recovery on every such report until Auto failed closed. A spinning fan in smart mode now confirms the tick; outside smart mode the echoed target must still be positive.
+- Confirm realtime fan targets over USB by status readback instead of HID ACK: the firmware applies the `0x21` realtime command without ACKing it over USB, so every Auto tick that set a target failed with "missing HID ACK", the fan decayed while the controller held its optimistic state, and five consecutive failures disabled Auto. Sets now retry next tick when unconfirmed, and tick failures/recoveries are logged to the journal.
 
 ## [0.1.33] - 2026-12-14
 
