@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Stop Auto from falling back to Manual on its own over USB: smart-mode status reports intermittently carry `target_rpm=0`, which the tick read as "not cooling" and answered with a Standard-gear recovery on every such report until Auto failed closed. A spinning fan in smart mode now confirms the tick; outside smart mode the echoed target must still be positive.
+
 ## [0.1.33] - 2026-12-14
 
 ### Fixed

@@ -139,11 +139,16 @@ fn rgb_cooling_confirmed(status: &StatusResponse) -> bool {
 /// Confirmation for an Auto tick. The tick itself drives the cooler in
 /// realtime/manual mode, so a positive-RPM realtime state is a valid
 /// ticking state; requiring fixed gear here forced a Standard-gear
-/// recovery on every tick that set a manual target.
+/// recovery on every tick that set a manual target. In smart mode a
+/// spinning fan confirms on its own: USB smart reports intermittently
+/// carry target_rpm=0 (the field echoes the gear target, meaningless
+/// while the firmware regulates), and demanding target>0 there forced
+/// a Standard recovery on those reports until Auto failed closed to
+/// Manual. Outside smart mode the echoed target must still be positive.
 fn tick_cooling_confirmed(status: &StatusResponse) -> bool {
     status.connected
-        && status.target_rpm.unwrap_or(0) > 0
         && status.current_rpm.unwrap_or(0) > 0
+        && (status.smart_mode == Some(true) || status.target_rpm.unwrap_or(0) > 0)
 }
 
 /// A changed curve policy must apply on the next tick, not after the
@@ -1679,6 +1684,17 @@ mod tests {
         status.target_rpm = Some(1400);
         status.current_rpm = Some(1500);
         assert!(tick_cooling_confirmed(&status));
+        // USB smart-mode reports intermittently carry target_rpm=0 (the
+        // field echoes the gear target, meaningless while the firmware
+        // regulates in smart mode); a spinning fan in smart mode must
+        // still confirm, or every such report forces a Standard recovery
+        // and the tick ping-pongs until Auto fails closed to Manual.
+        status.target_rpm = Some(0);
+        assert!(tick_cooling_confirmed(&status));
+        status.current_rpm = Some(0);
+        assert!(!tick_cooling_confirmed(&status));
+        status.current_rpm = Some(1500);
+        status.target_rpm = Some(1400);
         status.smart_mode = Some(false);
         status.fixed_gear = true;
         assert!(tick_cooling_confirmed(&status));
