@@ -200,6 +200,21 @@ impl Session {
         self.execute_reports_with_ack_timeout(reports, STATUS_TIMEOUT)
     }
 
+    /// Write reports without requiring HID ACKs. The realtime 0x21
+    /// command is applied by USB firmware without an ACK (observed
+    /// live: the target echo reaches the requested RPM while every
+    /// 0x21 waits out the ACK timeout); callers confirm such commands
+    /// semantically via status readback instead of treating the
+    /// missing ACK as failure.
+    pub fn execute_reports_unacked(&mut self, reports: &[Report]) -> io::Result<()> {
+        for report in reports {
+            self.input.write_all(&report.bytes)?;
+            self.input.flush()?;
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
     pub fn execute_reports_with_ack_timeout(
         &mut self,
         reports: &[Report],
@@ -493,11 +508,10 @@ fn prepare_command_session(session: &mut Session) -> Result<StatusResponse, Stri
     Ok(before)
 }
 
-fn finish_command_with<F>(session: &mut Session, reports: &[Report], expected: F) -> Result<StatusResponse, String>
+fn confirm_status<F>(session: &mut Session, expected: F) -> Result<StatusResponse, String>
 where
     F: Fn(&StatusResponse) -> bool,
 {
-    session.execute_reports(reports).map_err(|error| error.to_string())?;
     // Status notifications arrive independently of command ACKs. A single
     // immediate read can land between reports, so retry bounded readback only;
     // never replay the HID mutation. The predicate checks semantic state, not
@@ -512,6 +526,22 @@ where
         }
     }
     Err("command not confirmed by status readback".to_string())
+}
+
+fn finish_command_with<F>(session: &mut Session, reports: &[Report], expected: F) -> Result<StatusResponse, String>
+where
+    F: Fn(&StatusResponse) -> bool,
+{
+    session.execute_reports(reports).map_err(|error| error.to_string())?;
+    confirm_status(session, expected)
+}
+
+fn finish_command_with_unacked<F>(session: &mut Session, reports: &[Report], expected: F) -> Result<StatusResponse, String>
+where
+    F: Fn(&StatusResponse) -> bool,
+{
+    session.execute_reports_unacked(reports).map_err(|error| error.to_string())?;
+    confirm_status(session, expected)
 }
 
 fn finish_command(session: &mut Session, reports: &[Report]) -> Result<StatusResponse, String> {
@@ -711,7 +741,11 @@ pub fn execute_set_manual(session: &mut Session, rpm: u16) -> Result<StatusRespo
     let limit = before.supply_max_rpm.ok_or_else(|| "supply is undecided".to_string())?;
     let reports = crate::command::encode_set_manual(session.device.transport(), rpm, limit)
         .map_err(|error| error.to_string())?;
-    finish_command(session, &reports)
+    // USB firmware applies 0x21 without ACKing it, so confirmation is
+    // the status readback echoing the requested target, not an ACK.
+    finish_command_with_unacked(session, &reports, |status| {
+        status.target_rpm == Some(rpm) && status.current_rpm.unwrap_or(0) > 0
+    })
 }
 
 pub fn wake_and_status(session: &mut Session) -> StatusResponse {
@@ -922,6 +956,46 @@ mod tests {
         assert!(ack_is_positive(0x23, &[3]));
         assert!(!ack_is_positive(0x21, &[3]));
         assert!(!ack_is_positive(0x23, &[2]));
+    }
+
+    #[test]
+    fn set_manual_confirms_by_status_when_usb_realtime_ack_is_missing() {
+        // Live USB firmware applies the realtime 0x21 command but never
+        // ACKs it; requiring the ACK made every Auto tick fail with
+        // "missing HID ACK" until Auto failed closed to Manual.
+        use std::os::unix::io::{FromRawFd, IntoRawFd};
+        use std::os::unix::net::UnixStream;
+
+        let (session_end, peer) = UnixStream::pair().unwrap();
+        session_end.set_nonblocking(true).unwrap();
+        let mut session = Session {
+            device: Device {
+                path: PathBuf::from("/nonexistent"),
+                model: "BS2 Pro",
+                transport: Transport::Usb,
+            },
+            input: unsafe { File::from_raw_fd(session_end.into_raw_fd()) },
+        };
+        // Scripted peer (stream socketpair framed like hidraw reports by
+        // pacing): prepare/wake status, the 0x23 ACK, then a status
+        // readback echoing the realtime target. No 0x21 ACK ever comes.
+        let peer_thread = std::thread::spawn(move || {
+            let mut peer = peer;
+            for frame_bytes in [
+                status(Transport::Usb, 3, 1, 1, 1700),
+                frame(Transport::Usb, 0x23, &[3]),
+                status(Transport::Usb, 3, 1, 1, 1820),
+            ] {
+                peer.write_all(&frame_bytes).unwrap();
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let result = execute_set_manual(&mut session, 1820);
+        let _ = peer_thread.join();
+        let after = result.expect("status readback confirms the realtime target");
+        assert_eq!(after.target_rpm, Some(1820));
+        assert!(after.current_rpm.unwrap_or(0) > 0);
     }
 
     #[test]
