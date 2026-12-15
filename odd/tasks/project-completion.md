@@ -11,8 +11,8 @@ Branch: main (trabajo por unidades con PR). Test runner: `cargo test --manifest-
 ## Tasks
 
 - T1 — S1 — Release 0.1.33 prep: alinear versiones (CMake, Cargo daemon), CHANGELOG completo 0.1.28–0.1.33, README (Bluetooth RGB, BS3 sin verificar), fix tag en upload de firmas, clave minisign + `minisign.pub` — route: inline — status: implemented, PR pending merge
-- T2 — S1 — Tag `v0.1.33` y verificar assets firmados de la release — route: inline — status: pending
-- T3 — S1 — AUR: PKGBUILD 0.1.33 + `.SRCINFO` validados; publicar si la auth lo permite — route: inline — status: pending
+- T2 — S1 — Tag `v0.1.33` y verificar assets firmados de la release — route: inline — status: done (release publicada con `.minisig` en los 3 assets; firma del installer verificada localmente contra `minisign.pub`. Copia local de la clave privada destruida tras verificar; vive solo en GitHub secrets)
+- T3 — S1 — AUR: PKGBUILD 0.1.33 + `.SRCINFO` validados; publicar si la auth lo permite — route: inline — status: prep done, publish blocked (la clave SSH local no está registrada en AUR; repo listo en `~/aur/flydigi-bs2pro-linux/`)
 - T4 — S1 — REA: reconstruir curvas oficiales Quiet/Performance/Custom desde Flydigi Space Station en disco; documentar hallazgos sin cambiar los defaults v2 elegidos por el owner — route: inline — status: done (tablas Xe/Ye extraídas de `getCoolingCurve`; adopción diferida por decisión del owner)
 - T5 — S1 — Auditoría de protocolo RGB: ¿existe readback de efecto? Documentar conclusión — route: inline — status: done, investigado-bloqueado (sin op de query conocido; uploads write-only 0x41/0x47/0x43, único readback 0x45 strip power)
 - T6 — S1 — BS3/BS3 Pro: documentar como no verificados en hardware (sin dispositivos disponibles) — route: inline (incluido en T1) — status: done in T1 (README hardware verification); physical verification blocked: no hardware
