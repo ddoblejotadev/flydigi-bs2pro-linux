@@ -35,3 +35,7 @@ Repository feature: make the current Flydigi BS2 Pro repository verifiably build
 ## Risk
 
 Risk: item 5 (packaging and installation behavior affect delivery and system integration; hardware and publication remain out of scope).
+
+## Status update — 2026-12-14
+
+Superseded: Linux readiness shipped — owned daemon, GUI, and AppImage/.deb/installer releases through 0.1.33 with signed artifacts. Remaining external items (AUR publication, BS3 hardware verification) are tracked in project-completion.md.

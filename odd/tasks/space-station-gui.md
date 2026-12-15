@@ -119,3 +119,7 @@ MANUAL. Keyboard `M` and `C` confirm the same slots independently.
 L11 (user, verbatim): "esto merece que este en un folder en un proyecto muevlo
 porfa, ya que pienso subirlo a github" -> moved to `~/Projects/flydigi-space`,
 git repository initialized on `main`.
+
+## Status update — 2026-12-14
+
+Superseded: the Space Station GUI described here shipped as the product GUI (Qt/QML, releases through 0.1.33). Historical record only.

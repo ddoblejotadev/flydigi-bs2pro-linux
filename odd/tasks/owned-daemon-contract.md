@@ -66,3 +66,7 @@ Disconnected status must be explicit (`connected:false`) rather than silence. Du
 ## Evidence boundary
 
 This is an observable contract, not a code-copy instruction. HID opcodes, report layouts, Bluetooth transport details, and official curve values require independent implementation evidence and focused tests before D3-D6 can be marked complete.
+
+## Status update — 2026-12-14
+
+Implemented and shipped: the daemon contract described here is the production protocol since the owned-daemon migration; releases through 0.1.33 implement it (see daemon/src/main.rs request handling and README "Architecture"). Historical reference only.

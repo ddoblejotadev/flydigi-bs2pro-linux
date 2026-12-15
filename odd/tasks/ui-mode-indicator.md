@@ -26,3 +26,4 @@ Make the main window usable on narrow and tall monitors without shrinking typogr
 - L7 — User correction verbatim: "pero abre la app aca localmente para que igual vayas automatizando las pruebas y test capo"
 - L8 — User finding verbatim: "no notas el error? esta diminuto todo capo, tanto asi que ni siquiera se alcanza a leer y no se ve las opciones de abajo ..."
 - L9 — Decision: increase the visual typography floor and gauge emphasis locally before any release; keep the full page scrollable and continue automated checks.
+- L10 — 2026-12-14 status update: U1–U4 done. The readback-derived mode badge shipped in 0.1.26 and the responsive layout was further reworked in 0.1.28 (three-column compact density, fill-height cards); Qt/Cargo suites green in CI on every merge through 0.1.33.
